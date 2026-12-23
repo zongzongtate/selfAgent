@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -40,6 +40,7 @@ import type {
   ThemeTokens,
 } from '../../shared/types';
 
+type HudMode = 'pill' | 'mini' | 'expanded';
 type HudTab = 'radar' | 'tasks' | 'ssh' | 'clipboard';
 
 const ENV_BADGE: Record<SshEnvTag, string> = {
@@ -71,7 +72,7 @@ function applyTheme(theme: ThemeTokens | undefined, fontScale = 'normal') {
 }
 
 export const EdgeHud: React.FC = () => {
-  const [expanded, setExpanded] = useState(false);
+  const [mode, setMode] = useState<HudMode>('pill');
   const [tab, setTab] = useState<HudTab>('radar');
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [showDoneTasks, setShowDoneTasks] = useState(false);
@@ -84,6 +85,9 @@ export const EdgeHud: React.FC = () => {
   const [hudNotice, setHudNotice] = useState<string | null>(null);
   const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
   const [quotaLoading, setQuotaLoading] = useState(false);
+
+  const leaveTimerRef = useRef<number | null>(null);
+  const draggingRef = useRef(false);
 
   const [radar, setRadar] = useState<RadarSnapshot>({
     runs: [],
@@ -100,6 +104,11 @@ export const EdgeHud: React.FC = () => {
 
   useEffect(() => {
     document.title = '';
+    const onMouseUp = () => {
+      draggingRef.current = false;
+    };
+    window.addEventListener('mouseup', onMouseUp);
+
     void window.workbench.bootstrap().then((data) => {
       const theme = data.themes.find((t) => t.id === data.settings.themeId) ?? data.themes[0];
       applyTheme(theme, data.settings.fontScale);
@@ -121,38 +130,61 @@ export const EdgeHud: React.FC = () => {
     const unsubRadar = window.workbench.onRadarUpdated(setRadar);
     const unsubQuota = window.workbench.onQuotaUpdated(setQuota);
     const unsubTasks = window.workbench.onTasksUpdated(setTasks);
+    const unsubHudMode = window.workbench.onHudModeChanged(setMode);
     const unsubData = window.workbench.onHudDataUpdated((payload) => {
       setSshHosts(payload.sshHosts);
       setSnippets(payload.snippets);
       if (payload.tasks) setTasks(payload.tasks);
     });
     return () => {
+      window.removeEventListener('mouseup', onMouseUp);
+      if (leaveTimerRef.current) window.clearTimeout(leaveTimerRef.current);
       unsubTheme();
       unsubRadar();
       unsubQuota();
       unsubTasks();
+      unsubHudMode();
       unsubData();
     };
   }, []);
 
-  const flashNotice = (msg: string) => {
-    setHudNotice(msg);
-    setTimeout(() => setHudNotice((cur) => (cur === msg ? null : cur)), 2200);
+  const clearLeaveTimer = () => {
+    if (leaveTimerRef.current) {
+      window.clearTimeout(leaveTimerRef.current);
+      leaveTimerRef.current = null;
+    }
+  };
+
+  const enterMini = () => {
+    clearLeaveTimer();
+    if (mode !== 'pill') return;
+    setMode('mini');
+    void window.workbench.windowControl('hud-mini');
+  };
+
+  const notifyHoverLeave = () => {
+    if (mode !== 'mini') return;
+    void window.workbench.windowControl('hud-hover-leave');
   };
 
   const openExpanded = (targetTab: HudTab) => {
+    clearLeaveTimer();
     setTab(targetTab);
-    if (!expanded) {
-      setExpanded(true);
+    if (mode !== 'expanded') {
+      setMode('expanded');
       void window.workbench.windowControl('hud-expand');
     }
   };
 
-  const collapse = () => {
-    if (expanded) {
-      setExpanded(false);
-      void window.workbench.windowControl('hud-collapse');
-    }
+  const collapseToPill = () => {
+    clearLeaveTimer();
+    setMode('pill');
+    void window.workbench.windowControl('hud-pill');
+  };
+
+  const flashNotice = (msg: string) => {
+    setHudNotice(msg);
+    setTimeout(() => setHudNotice((cur) => (cur === msg ? null : cur)), 2200);
   };
 
   const toggleAllDone = async () => {
@@ -257,15 +289,59 @@ export const EdgeHud: React.FC = () => {
     return [...agyList, ...codexList];
   }, [quota]);
 
+  const statusDotClass =
+    radar.counts.needsAttention > 0 || radar.conflicts.length > 0
+      ? 'bg-[var(--danger)] motion-safe:animate-pulse'
+      : radar.counts.running > 0
+        ? 'bg-[var(--ok)] motion-safe:animate-pulse'
+        : 'bg-[var(--text-muted)]';
+
   // -------------------------------------------------------------------------
-  // Collapsed Draggable Mini Card (No outer transparent gap to avoid Windows DWM artifacts)
+  // MODE 1: Idle Ultra-Compact Floating Pill (96x34 — no-drag so mouseenter fires 100% on Windows!)
   // -------------------------------------------------------------------------
-  if (!expanded) {
+  if (mode === 'pill') {
     return (
-      <div className="w-full h-full select-none">
+      <div
+        onMouseEnter={enterMini}
+        onClick={enterMini}
+        title="移入鼠标展开随身窗"
+        className="w-full h-full select-none no-drag cursor-pointer"
+      >
+        <div className="w-full h-full rounded-full border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 flex items-center justify-between gap-1.5 text-xs font-mono-num font-bold text-[var(--text-primary)] overflow-hidden">
+          <span className="flex items-center gap-1 min-w-0 truncate">
+            {radar.counts.needsAttention > 0 ? (
+              <span className="text-[var(--pill-red-text)]">!{radar.counts.needsAttention}</span>
+            ) : radar.counts.running > 0 ? (
+              <span className="text-[var(--pill-emerald-text)]">{radar.counts.running}</span>
+            ) : null}
+            {minAgyQuotaPct !== null ? (
+              <span className="text-[var(--text-primary)]">{minAgyQuotaPct}%</span>
+            ) : (
+              <span className="text-[var(--text-secondary)]">HUD</span>
+            )}
+          </span>
+          <span className={`size-2.5 rounded-full shrink-0 ${statusDotClass}`} />
+        </div>
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // MODE 2: Hovered Compact Summary Card (176x158 — main process checks real cursor bounds!)
+  // -------------------------------------------------------------------------
+  if (mode === 'mini') {
+    return (
+      <div
+        onMouseLeave={notifyHoverLeave}
+        className="w-full h-full select-none"
+      >
         <div className="h-full rounded-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col overflow-hidden text-sm text-[var(--text-primary)]">
           {/* Draggable top grip */}
           <div
+            onMouseDown={() => {
+              draggingRef.current = true;
+              clearLeaveTimer();
+            }}
             title="按住这里可自由拖动悬浮窗"
             className="drag-region h-[32px] shrink-0 px-2.5 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex items-center justify-between cursor-move"
           >
@@ -282,15 +358,7 @@ export const EdgeHud: React.FC = () => {
                   {minAgyQuotaPct}%
                 </span>
               )}
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  radar.counts.needsAttention > 0 || radar.conflicts.length > 0
-                    ? 'bg-[var(--danger)] motion-safe:animate-pulse'
-                    : radar.counts.running > 0
-                      ? 'bg-[var(--ok)] motion-safe:animate-pulse'
-                      : 'bg-[var(--text-muted)]'
-                }`}
-              />
+              <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
             </span>
           </div>
 
@@ -368,13 +436,18 @@ export const EdgeHud: React.FC = () => {
   }
 
   // -------------------------------------------------------------------------
-  // Expanded Draggable 4-in-1 Drawer (Radar + Tasks + SSH + Clipboard)
+  // MODE 3: Pinned Full 4-in-1 Drawer (396x472 — stays open until X is clicked)
   // -------------------------------------------------------------------------
   return (
     <div className="w-full h-full select-none">
       <div className="w-full h-full rounded-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col overflow-hidden text-sm text-[var(--text-primary)]">
         {/* Draggable Top Header */}
-        <div className="drag-region px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between cursor-move shrink-0">
+        <div
+          onMouseDown={() => {
+            draggingRef.current = true;
+          }}
+          className="drag-region px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between cursor-move shrink-0"
+        >
           <div className="flex items-center gap-1.5 font-bold text-base">
             <GripHorizontal className="w-4 h-4 text-[var(--pill-amber-text)]" />
             <span>随身工具浮窗</span>
@@ -395,8 +468,8 @@ export const EdgeHud: React.FC = () => {
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
             <button
-              title="收起成小浮标"
-              onClick={collapse}
+              title="收起成小胶囊"
+              onClick={collapseToPill}
               className="btn-ghost p-1.5 rounded-lg cursor-pointer"
             >
               <X className="w-4 h-4" />

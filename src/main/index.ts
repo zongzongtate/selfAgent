@@ -4,6 +4,7 @@ import {
   globalShortcut,
   Menu,
   nativeImage,
+  powerMonitor,
   screen,
   Tray,
 } from 'electron';
@@ -126,6 +127,8 @@ function createMainWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: true,
     },
   });
 
@@ -149,10 +152,17 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
-const HUD_COLLAPSED = { width: 176, height: 158 };
-const HUD_EXPANDED = { width: 396, height: 472 };
-let hudIsExpanded = false;
-let hudCollapsedAnchor: { x: number; y: number } | null = null;
+type HudMode = 'pill' | 'mini' | 'expanded';
+
+const HUD_SIZES: Record<HudMode, { width: number; height: number }> = {
+  pill: { width: 96, height: 34 },
+  mini: { width: 176, height: 158 },
+  expanded: { width: 396, height: 472 },
+};
+
+let hudMode: HudMode = 'pill';
+let hudPillAnchor: { x: number; y: number } | null = null;
+let hudHoverWatchTimer: NodeJS.Timeout | null = null;
 
 function clampToWorkArea(
   x: number,
@@ -170,67 +180,126 @@ function clampToWorkArea(
   };
 }
 
-function resizeHudKeepingPosition(
+function stopHudHoverWatch(): void {
+  if (hudHoverWatchTimer) {
+    clearInterval(hudHoverWatchTimer);
+    hudHoverWatchTimer = null;
+  }
+}
+
+function isCursorInsideWindow(win: BrowserWindow, pad = 8): boolean {
+  if (win.isDestroyed()) return false;
+  const pt = screen.getCursorScreenPoint();
+  const b = win.getBounds();
+  return (
+    pt.x >= b.x - pad &&
+    pt.x <= b.x + b.width + pad &&
+    pt.y >= b.y - pad &&
+    pt.y <= b.y + b.height + pad
+  );
+}
+
+/**
+ * Reliable Windows hover-leave watcher for `mini` mode:
+ * Chromium fires synthetic `mouseleave` over `-webkit-app-region: drag` (HTCAPTION),
+ * so we verify actual cursor bounds via `screen.getCursorScreenPoint()` before collapsing.
+ */
+function startHudHoverLeaveWatch(win: BrowserWindow): void {
+  stopHudHoverWatch();
+  if (hudMode !== 'mini' || win.isDestroyed()) return;
+  let outsideTicks = 0;
+  hudHoverWatchTimer = setInterval(() => {
+    if (isQuitting || win.isDestroyed() || hudMode !== 'mini') {
+      stopHudHoverWatch();
+      return;
+    }
+    if (isCursorInsideWindow(win, 8)) {
+      outsideTicks = 0;
+      return;
+    }
+    outsideTicks += 1;
+    if (outsideTicks >= 2) {
+      stopHudHoverWatch();
+      resizeHudToMode(win, store.getSettings(), 'pill');
+    }
+  }, 150);
+}
+
+function resizeHudToMode(
   win: BrowserWindow,
   settings: WorkbenchSettings,
-  expanded: boolean
+  targetMode: HudMode
 ): void {
   if (win.isDestroyed()) return;
+  stopHudHoverWatch();
   const cur = win.getBounds();
-  const target = expanded ? HUD_EXPANDED : HUD_COLLAPSED;
+  const pillSize = HUD_SIZES.pill;
+  const target = HUD_SIZES[targetMode];
 
-  if (expanded) {
-    if (!hudIsExpanded) {
-      hudCollapsedAnchor = { x: cur.x, y: cur.y };
+  if (hudMode === 'pill') {
+    hudPillAnchor = { x: cur.x, y: cur.y };
+  }
+  const anchor = hudPillAnchor || settings.hudPosition || { x: cur.x, y: cur.y };
+
+  if (targetMode === 'pill') {
+    const clamped = clampToWorkArea(anchor.x, anchor.y, pillSize.width, pillSize.height);
+    hudPillAnchor = clamped;
+    hudMode = 'pill';
+    hudResizingProgrammatically = true;
+    win.setBounds({ x: clamped.x, y: clamped.y, width: pillSize.width, height: pillSize.height }, false);
+    if (!win.webContents.isDestroyed()) {
+      win.webContents.send('push:hud-mode', 'pill');
     }
-    const anchor = hudCollapsedAnchor || settings.hudPosition || { x: cur.x, y: cur.y };
-    const display =
-      screen.getDisplayMatching({
-        x: anchor.x,
-        y: anchor.y,
-        width: HUD_COLLAPSED.width,
-        height: HUD_COLLAPSED.height,
-      }) || screen.getPrimaryDisplay();
-    const { x: waX, width: waW } = display.workArea;
-    const isOnRightHalf = anchor.x + HUD_COLLAPSED.width / 2 > waX + waW / 2;
-    const desiredX = isOnRightHalf ? anchor.x + HUD_COLLAPSED.width - target.width : anchor.x;
-    const clamped = clampToWorkArea(desiredX, anchor.y, target.width, target.height);
+    if (hudResizeTimer) clearTimeout(hudResizeTimer);
+    hudResizeTimer = setTimeout(() => {
+      hudResizingProgrammatically = false;
+    }, 120);
+    return;
+  }
 
-    hudIsExpanded = true;
-    hudResizingProgrammatically = true;
-    win.setBounds({ x: clamped.x, y: clamped.y, width: target.width, height: target.height }, false);
-    if (hudResizeTimer) clearTimeout(hudResizeTimer);
-    hudResizeTimer = setTimeout(() => {
-      hudResizingProgrammatically = false;
-    }, 120);
-  } else {
-    const anchor = hudCollapsedAnchor || settings.hudPosition || { x: cur.x, y: cur.y };
-    const clamped = clampToWorkArea(anchor.x, anchor.y, target.width, target.height);
-    hudCollapsedAnchor = clamped;
-    hudIsExpanded = false;
-    hudResizingProgrammatically = true;
-    win.setBounds({ x: clamped.x, y: clamped.y, width: target.width, height: target.height }, false);
-    if (hudResizeTimer) clearTimeout(hudResizeTimer);
-    hudResizeTimer = setTimeout(() => {
-      hudResizingProgrammatically = false;
-    }, 120);
+  const display =
+    screen.getDisplayMatching({
+      x: anchor.x,
+      y: anchor.y,
+      width: pillSize.width,
+      height: pillSize.height,
+    }) || screen.getPrimaryDisplay();
+  const { x: waX, width: waW } = display.workArea;
+  const isOnRightHalf = anchor.x + pillSize.width / 2 > waX + waW / 2;
+  const desiredX = isOnRightHalf ? anchor.x + pillSize.width - target.width : anchor.x;
+  const clamped = clampToWorkArea(desiredX, anchor.y, target.width, target.height);
+
+  hudMode = targetMode;
+  hudResizingProgrammatically = true;
+  win.setBounds({ x: clamped.x, y: clamped.y, width: target.width, height: target.height }, false);
+  if (!win.webContents.isDestroyed()) {
+    win.webContents.send('push:hud-mode', targetMode);
+  }
+  if (hudResizeTimer) clearTimeout(hudResizeTimer);
+  hudResizeTimer = setTimeout(() => {
+    hudResizingProgrammatically = false;
+  }, 120);
+
+  if (targetMode === 'mini') {
+    startHudHoverLeaveWatch(win);
   }
 }
 
 function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
   const display = screen.getPrimaryDisplay();
   const { x, y, width, height } = display.workArea;
+  const pillSize = HUD_SIZES.pill;
   const rawX =
     settings.hudPosition?.x ??
-    (settings.hudEdge === 'left' ? x + 10 : x + width - HUD_COLLAPSED.width - 10);
+    (settings.hudEdge === 'left' ? x + 10 : x + width - pillSize.width - 10);
   const rawY = settings.hudPosition?.y ?? y + Math.round(height * 0.18);
-  const clampedInit = clampToWorkArea(rawX, rawY, HUD_COLLAPSED.width, HUD_COLLAPSED.height);
-  hudCollapsedAnchor = clampedInit;
-  hudIsExpanded = false;
+  const clampedInit = clampToWorkArea(rawX, rawY, pillSize.width, pillSize.height);
+  hudPillAnchor = clampedInit;
+  hudMode = 'pill';
 
   const win = new BrowserWindow({
-    width: HUD_COLLAPSED.width,
-    height: HUD_COLLAPSED.height,
+    width: pillSize.width,
+    height: pillSize.height,
     x: clampedInit.x,
     y: clampedInit.y,
     title: '',
@@ -255,6 +324,8 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: true,
     },
   });
 
@@ -270,30 +341,39 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
   win.on('moved', () => {
     if (isQuitting || hudResizingProgrammatically || win.isDestroyed()) return;
     const b = win.getBounds();
-    if (!hudIsExpanded) {
-      hudCollapsedAnchor = { x: b.x, y: b.y };
+    if (hudMode === 'pill') {
+      hudPillAnchor = { x: b.x, y: b.y };
     } else {
       const displayNow = screen.getDisplayMatching(b) || screen.getPrimaryDisplay();
       const isOnRightHalf = b.x + b.width / 2 > displayNow.workArea.x + displayNow.workArea.width / 2;
-      hudCollapsedAnchor = clampToWorkArea(
-        isOnRightHalf ? b.x + b.width - HUD_COLLAPSED.width : b.x,
+      hudPillAnchor = clampToWorkArea(
+        isOnRightHalf ? b.x + b.width - pillSize.width : b.x,
         b.y,
-        HUD_COLLAPSED.width,
-        HUD_COLLAPSED.height
+        pillSize.width,
+        pillSize.height
       );
     }
     if (hudMoveSaveTimer) clearTimeout(hudMoveSaveTimer);
     hudMoveSaveTimer = setTimeout(() => {
-      if (isQuitting || win.isDestroyed() || !hudCollapsedAnchor) return;
-      store.saveSettings({ hudPosition: hudCollapsedAnchor });
+      if (isQuitting || win.isDestroyed() || !hudPillAnchor) return;
+      store.saveSettings({ hudPosition: hudPillAnchor });
     }, 250);
   });
 
   win.on('closed', () => {
+    stopHudHoverWatch();
     windowRoles.delete(wcId);
     if (hudWindow === win) hudWindow = null;
   });
   return win;
+}
+
+function getOrCreateCommandWindow(): BrowserWindow {
+  if (commandWindow && !commandWindow.isDestroyed()) {
+    return commandWindow;
+  }
+  commandWindow = createCommandWindow();
+  return commandWindow;
 }
 
 function createCommandWindow(): BrowserWindow {
@@ -327,6 +407,8 @@ function createCommandWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: true,
     },
   });
 
@@ -451,12 +533,12 @@ function registerShortcuts(settings: WorkbenchSettings): void {
   });
 
   safeRegister(settings.shortcuts.toggleCommandBar, () => {
-    if (!commandWindow || commandWindow.isDestroyed()) return;
-    if (commandWindow.isVisible()) {
+    if (commandWindow && !commandWindow.isDestroyed() && commandWindow.isVisible()) {
       commandWindow.hide();
     } else {
-      commandWindow.show();
-      commandWindow.focus();
+      const cmd = getOrCreateCommandWindow();
+      cmd.show();
+      cmd.focus();
     }
   });
 
@@ -487,10 +569,9 @@ function setupTray(): void {
       {
         label: '呼出 AGY 命令栏 (Alt+Space)',
         click: () => {
-          if (commandWindow && !commandWindow.isDestroyed()) {
-            commandWindow.show();
-            commandWindow.focus();
-          }
+          const cmd = getOrCreateCommandWindow();
+          cmd.show();
+          cmd.focus();
         },
       },
       {
@@ -550,22 +631,31 @@ function handleWindowControl(action: string): void {
       main?.show();
       main?.focus();
       break;
-    case 'toggle-command':
+    case 'toggle-command': {
       if (cmd?.isVisible()) cmd.hide();
       else {
-        cmd?.show();
-        cmd?.focus();
+        const target = getOrCreateCommandWindow();
+        target.show();
+        target.focus();
       }
       break;
+    }
     case 'toggle-hud':
       if (hud?.isVisible()) hud.hide();
       else hud?.showInactive();
       break;
-    case 'hud-expand':
-      if (hud) resizeHudKeepingPosition(hud, settings, true);
-      break;
+    case 'hud-pill':
     case 'hud-collapse':
-      if (hud) resizeHudKeepingPosition(hud, settings, false);
+      if (hud) resizeHudToMode(hud, settings, 'pill');
+      break;
+    case 'hud-mini':
+      if (hud) resizeHudToMode(hud, settings, 'mini');
+      break;
+    case 'hud-hover-leave':
+      if (hud && hudMode === 'mini') startHudHoverLeaveWatch(hud);
+      break;
+    case 'hud-expand':
+      if (hud) resizeHudToMode(hud, settings, 'expanded');
       break;
   }
 }
@@ -632,8 +722,16 @@ if (!gotLock) {
       }
     );
 
-    desktopWatcher = new DesktopSessionWatcher(handleIncomingRadarEvent);
-    desktopWatcher.start(2500);
+    desktopWatcher = new DesktopSessionWatcher(handleIncomingRadarEvent, {
+      getSystemIdleSeconds: () => {
+        try {
+          return powerMonitor.getSystemIdleTime();
+        } catch {
+          return 0;
+        }
+      },
+    });
+    desktopWatcher.start();
 
     widgetService = new WidgetService(store.widgetsDir, (widgets) => {
       broadcastToAll('push:diy-widgets-reloaded', widgets);
@@ -686,15 +784,21 @@ if (!gotLock) {
     const settings = store.getSettings();
     mainWindow = createMainWindow();
     hudWindow = createHudWindow(settings);
-    commandWindow = createCommandWindow();
+    // Performance: commandWindow is lazy-created on first Alt+Space (saves ~50MB idle RAM)
     setupTray();
     registerShortcuts(settings);
 
-    // Kick off non-blocking initial quota fetch and periodic refresh (every 2 min)
+    // Kick off non-blocking initial quota fetch; periodic refresh pauses when user is idle (>5 min)
     void broadcastQuota(true);
     quotaTimer = setInterval(() => {
+      if (isQuitting) return;
+      try {
+        if (powerMonitor.getSystemIdleTime() > 300) return;
+      } catch {
+        // ignore
+      }
       void broadcastQuota(true);
-    }, 120_000);
+    }, 300_000);
 
     sweepTimer = setInterval(() => {
       if (isQuitting) return;
@@ -724,6 +828,7 @@ if (!gotLock) {
       clearTimeout(hudResizeTimer);
       hudResizeTimer = null;
     }
+    stopHudHoverWatch();
     if (tray && !tray.isDestroyed()) {
       tray.destroy();
       tray = null;

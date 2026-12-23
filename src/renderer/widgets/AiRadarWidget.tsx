@@ -109,11 +109,36 @@ export const AiRadarWidget: React.FC = () => {
   } = useWorkbenchStore();
 
   const [now, setNow] = useState(Date.now());
+  const hasLiveTickTargets = radar.runs.some(
+    (r) => r.status === 'running' || r.status === 'completed_unseen'
+  );
 
+  // Performance: zero timers / zero re-renders when idle or when main window is hidden in tray
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
+    if (!hasLiveTickTargets) return;
+    let id: number | null = null;
+    const start = () => {
+      if (id !== null || document.hidden) return;
+      setNow(Date.now());
+      id = window.setInterval(() => setNow(Date.now()), 1000);
+    };
+    const stop = () => {
+      if (id !== null) {
+        window.clearInterval(id);
+        id = null;
+      }
+    };
+    const onVis = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    start();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [hasLiveTickTargets]);
 
   const running = radar.runs.filter((r) => r.status === 'running');
   const attention = radar.runs.filter((r) => r.status === 'needs_attention');

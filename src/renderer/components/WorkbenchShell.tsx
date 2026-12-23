@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Responsive, WidthProvider, type Layout } from 'react-grid-layout';
+import 'react-grid-layout/css/styles.css';
+import 'react-resizable/css/styles.css';
 import {
   Activity,
   Blocks,
@@ -95,9 +97,21 @@ export const WorkbenchShell: React.FC = () => {
   useEffect(() => {
     if (!ready || watchedProcesses.length === 0) return;
     const ms = Math.max(3000, settings?.processPollIntervalMs || 4000);
-    const id = window.setInterval(() => void refreshProcesses(), ms);
-    return () => window.clearInterval(id);
-  }, [ready, watchedProcesses.length, settings?.processPollIntervalMs, refreshProcesses]);
+    const hasExitAlert = watchedProcesses.some((w) => w.notifyOnExit);
+    const tick = () => {
+      if (document.hidden && !hasExitAlert) return;
+      void refreshProcesses();
+    };
+    const id = window.setInterval(tick, ms);
+    const onVisible = () => {
+      if (!document.hidden) void refreshProcesses();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [ready, watchedProcesses, settings?.processPollIntervalMs, refreshProcesses]);
 
   const enabledIds = settings?.enabledWidgets || [];
   const uiMode = settings?.uiMode || 'simple';

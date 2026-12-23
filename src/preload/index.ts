@@ -33,6 +33,9 @@ export interface WorkbenchApi {
       | 'show-main'
       | 'toggle-command'
       | 'toggle-hud'
+      | 'hud-pill'
+      | 'hud-mini'
+      | 'hud-hover-leave'
       | 'hud-expand'
       | 'hud-collapse'
   ) => Promise<void>;
@@ -158,6 +161,7 @@ export interface WorkbenchApi {
     }) => void
   ) => () => void;
   onTasksUpdated: (cb: (tasks: TaskItem[]) => void) => () => void;
+  onHudModeChanged: (cb: (mode: 'pill' | 'mini' | 'expanded') => void) => () => void;
   onThemeUpdated: (
     cb: (data: { theme: ThemeTokens; fontScale: 'normal' | 'large' }) => void
   ) => () => void;
@@ -247,6 +251,7 @@ const api: WorkbenchApi = {
   onDiyWidgetsReloaded: (cb) => subscribe('push:diy-widgets-reloaded', cb),
   onHudDataUpdated: (cb) => subscribe('push:hud-data-updated', cb),
   onTasksUpdated: (cb) => subscribe('push:tasks-updated', cb),
+  onHudModeChanged: (cb) => subscribe('push:hud-mode', cb),
   onThemeUpdated: (cb) => subscribe('push:theme-updated', cb),
 };
 
