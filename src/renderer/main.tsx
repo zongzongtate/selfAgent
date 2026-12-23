@@ -26,7 +26,9 @@ const route = resolveRoute();
 if (route === 'hud' || route === 'command') {
   document.title = '';
   document.documentElement.style.background = 'transparent';
+  document.documentElement.style.overflow = 'hidden';
   document.body.style.background = 'transparent';
+  document.body.style.overflow = 'hidden';
   document.body.classList.remove('bg-[var(--bg-canvas)]');
 }
 

@@ -163,6 +163,8 @@ const HUD_SIZES: Record<HudMode, { width: number; height: number }> = {
 let hudMode: HudMode = 'pill';
 let hudPillAnchor: { x: number; y: number } | null = null;
 let hudHoverWatchTimer: NodeJS.Timeout | null = null;
+let hudCollapseShrinkTimer: NodeJS.Timeout | null = null;
+let hudLastUserMoveAt = 0;
 
 function clampToWorkArea(
   x: number,
@@ -187,7 +189,14 @@ function stopHudHoverWatch(): void {
   }
 }
 
-function isCursorInsideWindow(win: BrowserWindow, pad = 8): boolean {
+function cancelHudCollapseShrink(): void {
+  if (hudCollapseShrinkTimer) {
+    clearTimeout(hudCollapseShrinkTimer);
+    hudCollapseShrinkTimer = null;
+  }
+}
+
+function isCursorInsideWindow(win: BrowserWindow, pad = 16): boolean {
   if (win.isDestroyed()) return false;
   const pt = screen.getCursorScreenPoint();
   const b = win.getBounds();
@@ -201,8 +210,8 @@ function isCursorInsideWindow(win: BrowserWindow, pad = 8): boolean {
 
 /**
  * Reliable Windows hover-leave watcher for `mini` mode:
- * Chromium fires synthetic `mouseleave` over `-webkit-app-region: drag` (HTCAPTION),
- * so we verify actual cursor bounds via `screen.getCursorScreenPoint()` before collapsing.
+ * - Verifies actual cursor bounds via `screen.getCursorScreenPoint()` (immune to HTCAPTION mouseleave).
+ * - Automatically pauses for 550ms after any user `move` event so fast dragging NEVER collapses mid-drag.
  */
 function startHudHoverLeaveWatch(win: BrowserWindow): void {
   stopHudHoverWatch();
@@ -213,7 +222,7 @@ function startHudHoverLeaveWatch(win: BrowserWindow): void {
       stopHudHoverWatch();
       return;
     }
-    if (isCursorInsideWindow(win, 8)) {
+    if (Date.now() - hudLastUserMoveAt < 550 || isCursorInsideWindow(win, 16)) {
       outsideTicks = 0;
       return;
     }
@@ -225,6 +234,23 @@ function startHudHoverLeaveWatch(win: BrowserWindow): void {
   }, 150);
 }
 
+function syncAnchorFromCurrentBounds(win: BrowserWindow): void {
+  const b = win.getBounds();
+  const pillSize = HUD_SIZES.pill;
+  if (hudMode === 'pill') {
+    hudPillAnchor = { x: b.x, y: b.y };
+  } else {
+    const displayNow = screen.getDisplayMatching(b) || screen.getPrimaryDisplay();
+    const isOnRightHalf = b.x + b.width / 2 > displayNow.workArea.x + displayNow.workArea.width / 2;
+    hudPillAnchor = clampToWorkArea(
+      isOnRightHalf ? b.x + b.width - pillSize.width : b.x,
+      b.y,
+      pillSize.width,
+      pillSize.height
+    );
+  }
+}
+
 function resizeHudToMode(
   win: BrowserWindow,
   settings: WorkbenchSettings,
@@ -232,6 +258,7 @@ function resizeHudToMode(
 ): void {
   if (win.isDestroyed()) return;
   stopHudHoverWatch();
+  cancelHudCollapseShrink();
   const cur = win.getBounds();
   const pillSize = HUD_SIZES.pill;
   const target = HUD_SIZES[targetMode];
@@ -245,15 +272,23 @@ function resizeHudToMode(
     const clamped = clampToWorkArea(anchor.x, anchor.y, pillSize.width, pillSize.height);
     hudPillAnchor = clamped;
     hudMode = 'pill';
-    hudResizingProgrammatically = true;
-    win.setBounds({ x: clamped.x, y: clamped.y, width: pillSize.width, height: pillSize.height }, false);
+    // Paint pill FIRST so shrinking the HWND never clips the old mini header bar
     if (!win.webContents.isDestroyed()) {
       win.webContents.send('push:hud-mode', 'pill');
     }
-    if (hudResizeTimer) clearTimeout(hudResizeTimer);
-    hudResizeTimer = setTimeout(() => {
-      hudResizingProgrammatically = false;
-    }, 120);
+    hudCollapseShrinkTimer = setTimeout(() => {
+      hudCollapseShrinkTimer = null;
+      if (isQuitting || win.isDestroyed() || hudMode !== 'pill') return;
+      hudResizingProgrammatically = true;
+      win.setBounds(
+        { x: clamped.x, y: clamped.y, width: pillSize.width, height: pillSize.height },
+        false
+      );
+      if (hudResizeTimer) clearTimeout(hudResizeTimer);
+      hudResizeTimer = setTimeout(() => {
+        hudResizingProgrammatically = false;
+      }, 140);
+    }, 32);
     return;
   }
 
@@ -278,7 +313,7 @@ function resizeHudToMode(
   if (hudResizeTimer) clearTimeout(hudResizeTimer);
   hudResizeTimer = setTimeout(() => {
     hudResizingProgrammatically = false;
-  }, 120);
+  }, 140);
 
   if (targetMode === 'mini') {
     startHudHoverLeaveWatch(win);
@@ -325,7 +360,8 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      backgroundThrottling: true,
+      // HUD has zero timers; keeping throttling off prevents stale frames during pill/mini resize
+      backgroundThrottling: false,
     },
   });
 
@@ -333,35 +369,34 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
   windowRoles.set(wcId, 'hud');
   win.removeMenu();
   win.setMenuBarVisibility(false);
+  win.on('page-title-updated', (ev) => {
+    ev.preventDefault();
+    if (!win.isDestroyed()) win.setTitle('');
+  });
   hardenWindowNavigation(win);
   win.setAlwaysOnTop(true, 'screen-saver');
   loadRoute(win, 'hud');
 
-  // Synchronously track user's dragged position; persist debounced to disk
-  win.on('moved', () => {
+  // Continuously track position DURING drag (`move`) so hover-watch never collapses mid-drag
+  const handleUserMove = (persist: boolean) => {
     if (isQuitting || hudResizingProgrammatically || win.isDestroyed()) return;
-    const b = win.getBounds();
-    if (hudMode === 'pill') {
-      hudPillAnchor = { x: b.x, y: b.y };
-    } else {
-      const displayNow = screen.getDisplayMatching(b) || screen.getPrimaryDisplay();
-      const isOnRightHalf = b.x + b.width / 2 > displayNow.workArea.x + displayNow.workArea.width / 2;
-      hudPillAnchor = clampToWorkArea(
-        isOnRightHalf ? b.x + b.width - pillSize.width : b.x,
-        b.y,
-        pillSize.width,
-        pillSize.height
-      );
-    }
+    hudLastUserMoveAt = Date.now();
+    syncAnchorFromCurrentBounds(win);
+    if (!persist) return;
     if (hudMoveSaveTimer) clearTimeout(hudMoveSaveTimer);
     hudMoveSaveTimer = setTimeout(() => {
       if (isQuitting || win.isDestroyed() || !hudPillAnchor) return;
       store.saveSettings({ hudPosition: hudPillAnchor });
     }, 250);
-  });
+  };
+
+  win.on('move', () => handleUserMove(false));
+  win.on('moved', () => handleUserMove(true));
 
   win.on('closed', () => {
     stopHudHoverWatch();
+    cancelHudCollapseShrink();
+    cancelHudCollapseShrink();
     windowRoles.delete(wcId);
     if (hudWindow === win) hudWindow = null;
   });
@@ -829,6 +864,7 @@ if (!gotLock) {
       hudResizeTimer = null;
     }
     stopHudHoverWatch();
+    cancelHudCollapseShrink();
     if (tray && !tray.isDestroyed()) {
       tray.destroy();
       tray = null;
