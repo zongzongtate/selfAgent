@@ -4,16 +4,26 @@ import {
   AlertCircle,
   Bell,
   BellRing,
+  Brain,
   Check,
   CheckCircle2,
+  Cpu,
   EyeOff,
   Flame,
+  Gauge,
   HelpCircle,
   Plug,
+  RefreshCw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { AgentRun } from '../../shared/types';
+import {
+  formatReasoningEffortLabel,
+  formatSurfaceLabel,
+  getEffortBadgeTone,
+} from '../../shared/model-meta';
+import { formatResetCountdown, getQuotaTone } from '../../shared/quota-parser';
+import type { AgentRun, QuotaBucket } from '../../shared/types';
 import { useWorkbenchStore } from '../store/workbenchStore';
 
 function formatElapsed(ms: number): string {
@@ -23,10 +33,75 @@ function formatElapsed(ms: number): string {
   return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
 }
 
+function effortPillClass(effort?: string): string {
+  const tone = getEffortBadgeTone(effort);
+  if (tone === 'red') return 'pill-red';
+  if (tone === 'violet') return 'pill-violet';
+  if (tone === 'amber') return 'pill-amber';
+  if (tone === 'sky') return 'pill-sky';
+  return 'pill-neutral';
+}
+
+function barFillStyle(percent: number): string {
+  const tone = getQuotaTone(percent);
+  if (tone === 'danger') return 'bg-[var(--danger)]';
+  if (tone === 'warn') return 'bg-[var(--warn)]';
+  return 'bg-[var(--ok)]';
+}
+
+function percentTextClass(percent: number): string {
+  const tone = getQuotaTone(percent);
+  if (tone === 'danger') return 'text-[var(--pill-red-text)]';
+  if (tone === 'warn') return 'text-[var(--pill-amber-text)]';
+  return 'text-[var(--pill-emerald-text)]';
+}
+
+const QuotaBarRow: React.FC<{ bucket: QuotaBucket; now: number }> = ({ bucket, now }) => {
+  const pct = Math.max(0, Math.min(100, Math.round(bucket.remainingPercent)));
+  const resetText = formatResetCountdown(bucket.resetAt, now);
+
+  const showInlineDetail = bucket.window === 'context' || bucket.window === 'credits';
+
+  return (
+    <div className="space-y-1" title={bucket.detail || undefined}>
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="font-semibold text-[var(--text-primary)] truncate">
+          {bucket.group} · {bucket.label}
+        </span>
+        <span className={`font-mono-num font-bold shrink-0 ${percentTextClass(pct)}`}>
+          剩余 {pct}%
+        </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={`${bucket.group} ${bucket.label} 剩余额度`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+        className="h-2.5 w-full rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] overflow-hidden"
+      >
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${barFillStyle(pct)}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      {(resetText || (showInlineDetail && bucket.detail)) && (
+        <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+          <span className="truncate">{showInlineDetail ? bucket.detail : ''}</span>
+          {resetText && <span className="shrink-0 font-mono-num">{resetText}</span>}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const AiRadarWidget: React.FC = () => {
   const {
     radar,
+    quota,
+    quotaLoading,
     hookStatus,
+    refreshQuota,
     dismissRadarRun,
     dismissCompletedRuns,
     updateFocusMode,
@@ -49,48 +124,51 @@ export const AiRadarWidget: React.FC = () => {
     const remainingSec = run.expiresAt
       ? Math.max(0, Math.ceil((run.expiresAt - now) / 1000))
       : null;
+    const surfaceLabel = formatSurfaceLabel(run.agent, run.clientSurface);
+    const modelText = run.modelLabel || run.model;
+    const effortText = formatReasoningEffortLabel(run.reasoningEffort);
 
     return (
-      <div
-        key={run.id}
-        className="surface-card rounded-lg px-3 py-2.5"
-      >
+      <div key={run.id} className="surface-card rounded-xl px-3.5 py-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 flex-[1_1_12rem]">
             {run.status === 'running' && (
               <span className="size-2.5 rounded-full bg-[var(--ok)] motion-safe:animate-pulse shrink-0" />
             )}
             {run.status === 'needs_attention' && (
-              <AlertCircle className="w-3.5 h-3.5 text-[var(--pill-red-text)] shrink-0" />
+              <AlertCircle className="w-4 h-4 text-[var(--pill-red-text)] shrink-0" />
             )}
             {run.status === 'completed_unseen' && (
-              <CheckCircle2 className="w-3.5 h-3.5 text-[var(--pill-emerald-text)] shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-[var(--pill-emerald-text)] shrink-0" />
             )}
             {run.status === 'unknown' && (
-              <HelpCircle className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+              <HelpCircle className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
             )}
 
             <span
-              className={`px-1.5 py-0.5 rounded text-xs font-bold uppercase shrink-0 ${
-                run.agent === 'codex'
-                  ? 'pill-violet'
-                  : 'pill-sky'
+              className={`px-2 py-0.5 rounded-md text-xs font-bold shrink-0 ${
+                run.agent === 'codex' ? 'pill-violet' : 'pill-sky'
               }`}
             >
-              {run.agent}
+              {surfaceLabel}
             </span>
 
-            <span title={run.title} className="text-base font-bold [overflow-wrap:anywhere] text-[var(--text-primary)]">
+            <span
+              title={run.title}
+              className="text-base font-bold [overflow-wrap:anywhere] text-[var(--text-primary)]"
+            >
               {run.title}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
             {run.status === 'running' && (
-              <span className="pill-amber rounded px-1.5 py-0.5 text-xs font-semibold">{formatElapsed(now - run.startedAt)}</span>
+              <span className="pill-amber rounded-md px-2 py-0.5 text-xs font-semibold">
+                {formatElapsed(now - run.startedAt)}
+              </span>
             )}
             {run.status === 'completed_unseen' && remainingSec !== null && (
-              <span className="pill-emerald rounded px-1.5 py-0.5 text-xs font-semibold">
+              <span className="pill-emerald rounded-md px-2 py-0.5 text-xs font-semibold">
                 {Math.floor(remainingSec / 60)}:{String(remainingSec % 60).padStart(2, '0')} 后移除
               </span>
             )}
@@ -108,7 +186,35 @@ export const AiRadarWidget: React.FC = () => {
           </div>
         </div>
 
-        <div className="mt-1.5 flex items-start justify-between gap-2 text-[var(--text-secondary)]">
+        {/* Model + Thinking Effort + Context Budget Badges */}
+        {(modelText || effortText || run.contextRemainingPercent !== undefined) && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {modelText && (
+              <span
+                title={run.model || modelText}
+                className="pill-neutral px-2 py-0.5 rounded-md font-semibold flex items-center gap-1"
+              >
+                <Cpu className="size-3.5 shrink-0" />
+                模型: {modelText}
+              </span>
+            )}
+            {effortText && (
+              <span
+                className={`px-2 py-0.5 rounded-md font-semibold flex items-center gap-1 ${effortPillClass(run.reasoningEffort)}`}
+              >
+                <Brain className="size-3.5 shrink-0" />
+                思考强度: {effortText}
+              </span>
+            )}
+            {run.contextRemainingPercent !== undefined && (
+              <span className="pill-neutral px-2 py-0.5 rounded-md font-mono-num font-semibold">
+                上下文余量 {run.contextRemainingPercent}%
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-start justify-between gap-2 text-[var(--text-secondary)]">
           <span className="min-w-0 [overflow-wrap:anywhere]">
             {run.project}
             {run.branch ? ` (${run.branch})` : ''}
@@ -125,14 +231,14 @@ export const AiRadarWidget: React.FC = () => {
   };
 
   return (
-    <div className="h-full flex flex-col gap-2.5 overflow-auto text-sm text-[var(--text-primary)]">
+    <div className="h-full flex flex-col gap-3 overflow-auto text-sm text-[var(--text-primary)]">
       {/* Control strip */}
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => void updateFocusMode({ enabled: !radar.focus.enabled })}
             aria-pressed={radar.focus.enabled}
-            className={`px-2 py-1.5 rounded-lg flex items-center gap-1 font-semibold cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 font-semibold cursor-pointer ${
               radar.focus.enabled ? 'pill-amber' : 'btn-secondary'
             }`}
           >
@@ -147,7 +253,7 @@ export const AiRadarWidget: React.FC = () => {
               void updateFocusMode({ notifyWhenAllDone: !radar.focus.notifyWhenAllDone })
             }
             aria-pressed={radar.focus.notifyWhenAllDone}
-            className={`px-2 py-1.5 rounded-lg flex items-center gap-1 font-semibold cursor-pointer ${
+            className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 font-semibold cursor-pointer ${
               radar.focus.notifyWhenAllDone ? 'pill-emerald' : 'btn-secondary'
             }`}
           >
@@ -164,15 +270,15 @@ export const AiRadarWidget: React.FC = () => {
           {completed.length > 0 && (
             <button
               onClick={() => void dismissCompletedRuns()}
-              className="px-2 py-1.5 rounded-lg btn-secondary flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg btn-secondary flex items-center gap-1 cursor-pointer"
             >
               <Trash2 className="size-3.5" /> 清已完成
             </button>
           )}
           <button
             onClick={() => setSettingsModalOpen(true)}
-            title="管理 Codex / AGY Hooks 通道"
-            className={`px-2 py-1.5 rounded-lg font-semibold flex items-center gap-1 cursor-pointer ${
+            title="管理 AGY 桌面版 / Codex 桌面版 Hooks 通道"
+            className={`px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1 cursor-pointer ${
               hookStatus?.codexInstalled && hookStatus?.agyInstalled
                 ? 'pill-emerald'
                 : 'pill-amber'
@@ -183,6 +289,95 @@ export const AiRadarWidget: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Live Quota Progress Bars (AGY & Codex) */}
+      <section className="surface-card rounded-xl p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-bold text-base">
+            <Gauge className="size-4 text-[var(--accent)]" />
+            <span>账号额度剩余量</span>
+            {quota && (
+              <span className="text-xs font-normal text-[var(--text-muted)] font-mono-num">
+                更新于 {new Date(quota.updatedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+              </span>
+            )}
+          </div>
+          <button
+            disabled={quotaLoading}
+            onClick={() => void refreshQuota(true)}
+            className="px-2.5 py-1 rounded-lg btn-secondary text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`size-3.5 ${quotaLoading ? 'animate-spin' : ''}`} />
+            {quotaLoading ? '刷新中...' : '刷新额度'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          {/* AGY Quota Column */}
+          <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="pill-sky px-2 py-0.5 rounded-md text-xs font-bold">
+                Antigravity (AGY)
+              </span>
+              <span className="text-xs text-[var(--text-muted)]">官方 agy usage</span>
+            </div>
+
+            {quota?.agy.buckets && quota.agy.buckets.length > 0 ? (
+              <div className="space-y-2.5">
+                {quota.agy.buckets.map((bucket) => (
+                  <QuotaBarRow key={bucket.id} bucket={bucket} now={now} />
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-[var(--text-secondary)] py-2">
+                {quotaLoading
+                  ? '正在查询 AGY 账号实时剩余额度...'
+                  : quota?.agy.error || '暂未获取到 AGY 额度，请点右上角刷新'}
+              </div>
+            )}
+          </div>
+
+          {/* Codex Quota Column */}
+          <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="pill-violet px-2 py-0.5 rounded-md text-xs font-bold">Codex</span>
+                {quota?.codex.providerLabel && (
+                  <span className="text-xs text-[var(--text-secondary)] font-medium truncate max-w-[180px]">
+                    {quota.codex.providerLabel}
+                  </span>
+                )}
+              </div>
+              {quota?.codex.activeModelLabel && (
+                <span className="pill-neutral px-2 py-0.5 rounded-md text-xs font-semibold">
+                  {quota.codex.activeModelLabel}
+                  {quota.codex.activeReasoningEffort
+                    ? ` · ${formatReasoningEffortLabel(quota.codex.activeReasoningEffort)}`
+                    : ''}
+                </span>
+              )}
+            </div>
+
+            {quota?.codex.buckets && quota.codex.buckets.length > 0 ? (
+              <div className="space-y-2.5">
+                {quota.codex.buckets.map((bucket) => (
+                  <QuotaBarRow key={bucket.id} bucket={bucket} now={now} />
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-[var(--text-secondary)] py-1">
+                {quotaLoading ? '正在读取 Codex 额度状态...' : '暂未检测到 Codex 限额数据'}
+              </div>
+            )}
+
+            {quota?.codex.note && (
+              <div className="text-xs text-[var(--text-muted)] leading-relaxed border-t border-[var(--border-subtle)] pt-2">
+                {quota.codex.note}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Ephemeral runs list */}
       <div className="flex-1 min-h-24 overflow-auto space-y-3 pr-0.5">
@@ -224,13 +419,13 @@ export const AiRadarWidget: React.FC = () => {
         )}
 
         {radar.runs.length === 0 && (
-          <div className="min-h-full flex flex-col items-center justify-center text-center p-4 text-[var(--text-muted)] gap-1.5">
+          <div className="min-h-36 flex flex-col items-center justify-center text-center p-4 text-[var(--text-muted)] gap-1.5">
             <Sparkles className="w-5 h-5 text-[var(--accent)]" />
             <div className="font-medium text-[var(--text-secondary)]">
-              当前没有运行中的 Codex / AGY 对话
+              当前没有运行中的 AGY 桌面版 / Codex 桌面版对话
             </div>
-            <div className="text-xs max-w-[260px]">
-              严格纯内存态 · 不留历史记录。开启任意 Codex / AGY 任务后会自动出现在此处，完成后短暂保留提醒即消。
+            <div className="text-xs max-w-[320px]">
+              严格纯内存态 · 不留历史记录。开启任意对话后会自动标注模型与思考强度，完成后短暂保留提醒即消。
             </div>
           </div>
         )}

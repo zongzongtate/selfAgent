@@ -11,6 +11,7 @@ import type {
   LoadedDiyWidget,
   ProcessInfo,
   ProjectSnapshot,
+  QuotaSnapshot,
   RadarSnapshot,
   SshHostProfile,
   TaskItem,
@@ -94,6 +95,8 @@ interface WorkbenchStoreState {
   snapshots: ProjectSnapshot[];
   diyWidgets: LoadedDiyWidget[];
   radar: RadarSnapshot;
+  quota: QuotaSnapshot | null;
+  quotaLoading: boolean;
   cliStatus: WorkbenchBootstrapData['cliStatus'];
   hookStatus: HookStatusReport | null;
 
@@ -123,6 +126,8 @@ interface WorkbenchStoreState {
   saveSnapshots: (snapshots: ProjectSnapshot[]) => Promise<void>;
 
   setRadar: (snap: RadarSnapshot) => void;
+  setQuota: (snap: QuotaSnapshot) => void;
+  refreshQuota: (force?: boolean) => Promise<void>;
   dismissRadarRun: (runId: string) => Promise<void>;
   dismissCompletedRuns: () => Promise<void>;
   updateFocusMode: (patch: Partial<FocusModeState>) => Promise<void>;
@@ -187,6 +192,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   snapshots: [],
   diyWidgets: [],
   radar: EMPTY_RADAR,
+  quota: null,
+  quotaLoading: false,
   cliStatus: { installed: false, codexInstalled: false },
   hookStatus: null,
 
@@ -238,11 +245,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       snapshots: data.snapshots,
       diyWidgets: data.diyWidgets,
       radar: data.radar,
+      quota: data.quota ?? null,
       cliStatus: data.cliStatus,
       hookStatus: data.hookStatus,
     });
     get().applyTheme(data.settings.themeId);
     void get().refreshProcesses();
+    if (!data.quota) {
+      void get().refreshQuota(false);
+    }
   },
 
   updateSettings: async (patch) => {
@@ -320,6 +331,20 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   },
 
   setRadar: (snap) => set({ radar: snap }),
+  setQuota: (snap) => set({ quota: snap }),
+
+  refreshQuota: async (force = true) => {
+    if (get().quotaLoading) return;
+    set({ quotaLoading: true });
+    try {
+      const snap = force
+        ? await window.workbench.refreshQuotaSnapshot()
+        : await window.workbench.getQuotaSnapshot();
+      set({ quota: snap, quotaLoading: false });
+    } catch {
+      set({ quotaLoading: false });
+    }
+  },
 
   dismissRadarRun: async (runId) => {
     const snap = await window.workbench.dismissRadarRun(runId);

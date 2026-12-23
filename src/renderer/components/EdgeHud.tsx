@@ -3,21 +3,31 @@ import {
   Activity,
   AlertCircle,
   Bell,
+  Brain,
   Check,
   CheckCircle2,
   Clipboard,
   Copy,
+  Cpu,
   GripHorizontal,
   Maximize2,
+  RefreshCw,
   Search,
   Server,
   Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
+import {
+  formatReasoningEffortLabel,
+  formatSurfaceLabel,
+  getEffortBadgeTone,
+} from '../../shared/model-meta';
+import { getQuotaTone } from '../../shared/quota-parser';
 import { extractTemplateVars } from '../../shared/templates';
 import type {
   ClipboardSnippet,
+  QuotaSnapshot,
   RadarSnapshot,
   SshEnvTag,
   SshHostProfile,
@@ -50,6 +60,8 @@ export const EdgeHud: React.FC = () => {
   const [clipSearch, setClipSearch] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [hudNotice, setHudNotice] = useState<string | null>(null);
+  const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
+  const [quotaLoading, setQuotaLoading] = useState(false);
 
   const [radar, setRadar] = useState<RadarSnapshot>({
     runs: [],
@@ -69,6 +81,11 @@ export const EdgeHud: React.FC = () => {
       const theme = data.themes.find((t) => t.id === data.settings.themeId) ?? data.themes[0];
       applyTheme(theme, data.settings.fontScale);
       setRadar(data.radar);
+      if (data.quota) {
+        setQuota(data.quota);
+      } else {
+        void window.workbench.getQuotaSnapshot().then(setQuota).catch(() => {});
+      }
       setSshHosts(data.sshHosts);
       setSnippets(data.snippets);
       setActiveProject(data.settings.activeProject);
@@ -78,6 +95,7 @@ export const EdgeHud: React.FC = () => {
       applyTheme(theme, fontScale)
     );
     const unsubRadar = window.workbench.onRadarUpdated(setRadar);
+    const unsubQuota = window.workbench.onQuotaUpdated(setQuota);
     const unsubData = window.workbench.onHudDataUpdated((payload) => {
       setSshHosts(payload.sshHosts);
       setSnippets(payload.snippets);
@@ -85,6 +103,7 @@ export const EdgeHud: React.FC = () => {
     return () => {
       unsubTheme();
       unsubRadar();
+      unsubQuota();
       unsubData();
     };
   }, []);
@@ -163,6 +182,23 @@ export const EdgeHud: React.FC = () => {
       .sort((a, b) => Number(b.pinned) - Number(a.pinned));
   }, [snippets, clipSearch]);
 
+  const minAgyQuotaPct = useMemo(() => {
+    const buckets = quota?.agy.buckets || [];
+    if (buckets.length === 0) return null;
+    return Math.min(...buckets.map((b) => Math.round(b.remainingPercent)));
+  }, [quota]);
+
+  const handleRefreshQuota = async () => {
+    if (quotaLoading) return;
+    setQuotaLoading(true);
+    try {
+      const next = await window.workbench.refreshQuotaSnapshot();
+      setQuota(next);
+    } finally {
+      setQuotaLoading(false);
+    }
+  };
+
   // -------------------------------------------------------------------------
   // Collapsed Draggable Mini Card
   // -------------------------------------------------------------------------
@@ -179,15 +215,25 @@ export const EdgeHud: React.FC = () => {
               <GripHorizontal className="size-4 text-[var(--accent)]" />
               随身窗
             </span>
-            <span
-              className={`w-2 h-2 rounded-full ${
-                radar.counts.needsAttention > 0 || radar.conflicts.length > 0
-                  ? 'bg-[var(--danger)] motion-safe:animate-pulse'
-                  : radar.counts.running > 0
-                    ? 'bg-[var(--ok)] motion-safe:animate-pulse'
-                    : 'bg-[var(--text-muted)]'
-              }`}
-            />
+            <span className="flex items-center gap-1.5">
+              {minAgyQuotaPct !== null && (
+                <span
+                  title="AGY 最低剩余额度"
+                  className="font-mono-num text-xs font-bold text-[var(--text-secondary)]"
+                >
+                  {minAgyQuotaPct}%
+                </span>
+              )}
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  radar.counts.needsAttention > 0 || radar.conflicts.length > 0
+                    ? 'bg-[var(--danger)] motion-safe:animate-pulse'
+                    : radar.counts.running > 0
+                      ? 'bg-[var(--ok)] motion-safe:animate-pulse'
+                      : 'bg-[var(--text-muted)]'
+                }`}
+              />
+            </span>
           </div>
 
           {/* Clickable live numbers */}
@@ -328,6 +374,46 @@ export const EdgeHud: React.FC = () => {
         <div className="no-drag flex-1 min-h-0 overflow-auto p-2.5 space-y-2">
           {tab === 'radar' && (
             <>
+              {/* Compact Quota Progress Strip inside HUD */}
+              {quota && (
+                <div className="surface-card rounded-lg p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[var(--text-primary)]">额度剩余</span>
+                    <button
+                      disabled={quotaLoading}
+                      onClick={() => void handleRefreshQuota()}
+                      title="刷新 AGY / Codex 额度"
+                      className="btn-ghost p-1 rounded cursor-pointer"
+                    >
+                      <RefreshCw className={`size-3.5 ${quotaLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                  {[...quota.agy.buckets.slice(0, 2), ...quota.codex.buckets.slice(0, 1)].map((b) => {
+                    const pct = Math.max(0, Math.min(100, Math.round(b.remainingPercent)));
+                    const tone = getQuotaTone(pct);
+                    const fill =
+                      tone === 'danger'
+                        ? 'bg-[var(--danger)]'
+                        : tone === 'warn'
+                          ? 'bg-[var(--warn)]'
+                          : 'bg-[var(--ok)]';
+                    return (
+                      <div key={b.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs gap-1">
+                          <span className="truncate text-[var(--text-secondary)]">
+                            {b.group} · {b.label}
+                          </span>
+                          <span className="font-mono-num font-bold shrink-0">{pct}%</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                          <div className={`h-full rounded-full ${fill}`} style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {radar.conflicts.length > 0 && (
                 <div className="rounded-lg pill-red px-2.5 py-2 font-semibold">
                   ⚠ 有 {radar.conflicts.length} 个项目正在被两个 AI 同时修改，请注意！
@@ -335,7 +421,7 @@ export const EdgeHud: React.FC = () => {
               )}
 
               {radar.runs.length === 0 ? (
-                <div className="h-44 flex flex-col items-center justify-center text-[var(--text-secondary)] text-center gap-1.5">
+                <div className="h-36 flex flex-col items-center justify-center text-[var(--text-secondary)] text-center gap-1.5">
                   <CheckCircle2 className="w-6 h-6 text-[var(--pill-emerald-text)]" />
                   <span className="font-medium">当前没有 AI 在运行</span>
                   <span className="text-xs text-[var(--text-muted)]">
@@ -343,43 +429,81 @@ export const EdgeHud: React.FC = () => {
                   </span>
                 </div>
               ) : (
-                radar.runs.map((r) => (
-                  <div
-                    key={r.id}
-                    className={`rounded-lg px-3 py-2 ${
-                      r.status === 'needs_attention'
-                        ? 'pill-red'
-                        : r.status === 'completed_unseen'
-                          ? 'pill-emerald'
-                          : 'surface-card'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {r.status === 'needs_attention' ? (
-                          <AlertCircle className="w-4 h-4 text-[var(--pill-red-text)] shrink-0" />
-                        ) : r.status === 'completed_unseen' ? (
-                          <CheckCircle2 className="w-4 h-4 text-[var(--pill-emerald-text)] shrink-0" />
-                        ) : (
-                          <span className="size-2.5 rounded-full bg-[var(--warn)] motion-safe:animate-pulse shrink-0" />
+                radar.runs.map((r) => {
+                  const modelText = r.modelLabel || r.model;
+                  const effortText = formatReasoningEffortLabel(r.reasoningEffort);
+                  const effortTone = getEffortBadgeTone(r.reasoningEffort);
+                  const effortCls =
+                    effortTone === 'red'
+                      ? 'pill-red'
+                      : effortTone === 'violet'
+                        ? 'pill-violet'
+                        : effortTone === 'amber'
+                          ? 'pill-amber'
+                          : effortTone === 'sky'
+                            ? 'pill-sky'
+                            : 'pill-neutral';
+
+                  return (
+                    <div
+                      key={r.id}
+                      className={`rounded-lg px-3 py-2 space-y-1.5 ${
+                        r.status === 'needs_attention'
+                          ? 'pill-red'
+                          : r.status === 'completed_unseen'
+                            ? 'pill-emerald'
+                            : 'surface-card'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {r.status === 'needs_attention' ? (
+                            <AlertCircle className="w-4 h-4 text-[var(--pill-red-text)] shrink-0" />
+                          ) : r.status === 'completed_unseen' ? (
+                            <CheckCircle2 className="w-4 h-4 text-[var(--pill-emerald-text)] shrink-0" />
+                          ) : (
+                            <span className="size-2.5 rounded-full bg-[var(--warn)] motion-safe:animate-pulse shrink-0" />
+                          )}
+                          <span title={r.title} className="text-base font-bold truncate">
+                            {r.title}
+                          </span>
+                        </div>
+                        {r.status === 'completed_unseen' && (
+                          <button
+                            onClick={() => void window.workbench.dismissRadarRun(r.id).then(setRadar)}
+                            className="text-sm px-2 py-0.5 rounded-lg btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 cursor-pointer shrink-0"
+                          >
+                            知道了
+                          </button>
                         )}
-                        <span title={r.title} className="text-base font-bold truncate">{r.title}</span>
                       </div>
-                      {r.status === 'completed_unseen' && (
-                        <button
-                          onClick={() => void window.workbench.dismissRadarRun(r.id).then(setRadar)}
-                          className="text-sm px-2 py-0.5 rounded-lg btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 cursor-pointer shrink-0"
-                        >
-                          知道了
-                        </button>
+
+                      {(modelText || effortText) && (
+                        <div className="flex flex-wrap items-center gap-1 text-xs">
+                          {modelText && (
+                            <span className="pill-neutral px-1.5 py-0.5 rounded font-semibold flex items-center gap-1">
+                              <Cpu className="size-3" />
+                              {modelText}
+                            </span>
+                          )}
+                          {effortText && (
+                            <span className={`px-1.5 py-0.5 rounded font-semibold flex items-center gap-1 ${effortCls}`}>
+                              <Brain className="size-3" />
+                              {effortText}
+                            </span>
+                          )}
+                        </div>
                       )}
+
+                      <div className="text-[var(--text-secondary)] flex items-center justify-between gap-2">
+                        <span className="[overflow-wrap:anywhere]">{r.phase || r.lastTool || r.status}</span>
+                        <span className="text-xs font-semibold shrink-0">
+                          {formatSurfaceLabel(r.agent, r.clientSurface)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-[var(--text-secondary)] mt-1 flex items-center justify-between gap-2">
-                      <span className="[overflow-wrap:anywhere]">{r.phase || r.lastTool || r.status}</span>
-                      <span className="font-mono-num uppercase text-xs shrink-0">{r.agent}</span>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </>
           )}

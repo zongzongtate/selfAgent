@@ -38,18 +38,20 @@ export const SettingsModal: React.FC = () => {
   const runP0Smoke = async () => {
     setTesting(true);
     const r1 = await window.workbench.runHookSmokeTest('codex', 'UserPromptSubmit');
-    const r2 = await window.workbench.runHookSmokeTest('agy', 'PreToolUse');
-    const r3 = await window.workbench.runHookSmokeTest('codex', 'Stop');
+    const r2 = await window.workbench.runHookSmokeTest('agy', 'PostToolUse');
+    const r3 = await window.workbench.runHookSmokeTest('agy', 'Stop');
+    const r4 = await window.workbench.runHookSmokeTest('codex', 'Stop');
     await refreshHookStatus();
     setSmokeLog(
       [
-        `[Codex UserPromptSubmit] exit=${r1.exitCode} stdout=${r1.stdout} (${r1.durationMs}ms)`,
-        `[AGY PreToolUse] exit=${r2.exitCode} stdout=${r2.stdout} (${r2.durationMs}ms)`,
-        `[Codex Stop] exit=${r3.exitCode} stdout=${r3.stdout} (${r3.durationMs}ms)`,
+        `[Codex Desktop UserPromptSubmit] exit=${r1.exitCode} stdout=${r1.stdout} (${r1.durationMs}ms)`,
+        `[AGY Desktop PostToolUse] exit=${r2.exitCode} stdout=${r2.stdout} (${r2.durationMs}ms)`,
+        `[AGY Desktop Stop] exit=${r3.exitCode} stdout=${r3.stdout} (${r3.durationMs}ms)`,
+        `[Codex Desktop Stop] exit=${r4.exitCode} stdout=${r4.stdout} (${r4.durationMs}ms)`,
       ].join('\n')
     );
     setTesting(false);
-    showToast('P0 Hook 转发链路自检完成，请看 AI 雷达实时状态！');
+    showToast('AGY 桌面版 + Codex 桌面版 Hook 自检完成，请看 AI 雷达模型/思考强度标注！');
   };
 
   return (
@@ -233,12 +235,16 @@ export const SettingsModal: React.FC = () => {
                     );
                   })}
                 </div>
-                <div className={`flex items-start gap-2 rounded-lg p-2 ${hookStatus.codexNotifyPreserved ? 'pill-emerald' : 'pill-amber'}`}>
+                <div className={`flex items-start gap-2 rounded-lg p-2.5 text-xs leading-relaxed ${hookStatus.codexNotifyPreserved ? 'pill-emerald' : 'pill-amber'}`}>
                   <ShieldCheck className="size-4 mt-0.5 shrink-0" />
-                  <span>
-                    原有 Codex config.toml notify 保护状态：
-                    {hookStatus.codexNotifyPreserved ? '完好未改动' : '请检查'}；Hook 断连自动 150ms 内返回 {'{}'} 不阻塞代理。
-                  </span>
+                  <div className="space-y-1">
+                    <div>
+                      <strong>AGY 桌面版 (2.0)</strong>：写入 <code className="font-mono-num">~/.gemini/config/hooks.json</code>（独立命名 Hook <code className="font-mono-num">selftool-radar</code>，不挂 <code className="font-mono-num">PreToolUse</code>，不打断权限确认），自动识别模型、思考强度与桌面版来源。
+                    </div>
+                    <div>
+                      <strong>Codex 桌面版</strong>：写入 <code className="font-mono-num">~/.codex/hooks.json</code>，原有 <code className="font-mono-num">config.toml</code> notify {hookStatus.codexNotifyPreserved ? '完好未改动' : '请检查'}；首次接入时若 Codex 桌面版弹出 Hook 信任确认请点击「信任」。断连 160ms 内安全放行。
+                    </div>
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button

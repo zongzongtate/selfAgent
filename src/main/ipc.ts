@@ -30,6 +30,7 @@ import type { HookManager } from './services/hook-manager';
 import type { NotificationService } from './services/notification-service';
 import type { RadarPipeCollector } from './services/pipe-collector';
 import type { ProcessMonitorService } from './services/process-service';
+import type { QuotaService } from './services/quota-service';
 import type { SshCredentialService } from './services/ssh-credential-service';
 import type { SshService } from './services/ssh-service';
 import type { WidgetService } from './services/widget-service';
@@ -43,6 +44,7 @@ export interface IpcContext {
   pipeCollector: RadarPipeCollector;
   hookManager: HookManager;
   agyCli: AgyCliService;
+  quotaService: QuotaService;
   processService: ProcessMonitorService;
   sshService: SshService;
   sshCredentials: SshCredentialService;
@@ -53,6 +55,7 @@ export interface IpcContext {
   getWindowRole: (webContentsId: number) => WindowRole | undefined;
   getMainWindow: () => BrowserWindow | null;
   broadcastRadar: () => void;
+  broadcastQuota: () => Promise<void>;
   broadcastHudQuickData: () => void;
   onSettingsUpdated: (settings: WorkbenchSettings) => void;
   handleWindowControl: (action: string) => void;
@@ -143,6 +146,7 @@ export function registerIpcHandlers(ctx: IpcContext): void {
         snapshots: ctx.store.getSnapshots(),
         diyWidgets: ctx.widgetService.listWidgets(),
         radar: ctx.radar.getSnapshot(),
+        quota: ctx.quotaService.getCached() ?? undefined,
         cliStatus,
         hookStatus: ctx.hookManager.getStatus(ctx.pipeCollector.getStats()),
         userdataDir: ctx.store.userdataDir,
@@ -476,6 +480,14 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   );
 
   handleTrusted('radar:get', ['main', 'hud', 'command'], (_role) => ctx.radar.getSnapshot());
+  handleTrusted('quota:get', ['main', 'hud', 'command'], (_role) =>
+    ctx.quotaService.getSnapshot(false)
+  );
+  handleTrusted('quota:refresh', ['main', 'hud', 'command'], async (_role) => {
+    const snap = await ctx.quotaService.getSnapshot(true);
+    await ctx.broadcastQuota();
+    return snap;
+  });
   handleTrusted('radar:dismiss', ['main', 'hud'], (_role, runId: string) => {
     ctx.radar.dismiss(runId);
     ctx.broadcastRadar();
@@ -529,12 +541,32 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   handleTrusted('hooks:smoke-test', ['main'], (_role, agent: 'codex' | 'agy', eventName: string) => {
     const settings = ctx.store.getSettings();
     const cwd = settings.activeProjectDir || process.cwd();
-    return ctx.hookManager.runForwarderSmokeTest(agent, eventName, {
-      conversationId: `p0-smoke-${agent}`,
-      turnId: 'turn-1',
+    if (agent === 'agy') {
+      return ctx.hookManager.runForwarderSmokeTest('agy', eventName, {
+        conversationId: 'p0-smoke-agy',
+        cwd,
+        workspacePaths: [cwd],
+        modelName: 'gemini-4-neon-high',
+        transcriptPath: path.join(os.homedir(), '.gemini', 'antigravity', 'brain', 'p0-smoke-agy', 'transcript.jsonl'),
+        hookEventName: eventName,
+        toolCall: {
+          id: 'tool-smoke-1',
+          name: 'edit_file',
+          args: { Path: path.join(cwd, 'src', 'shared', 'types.ts') },
+        },
+        terminationReason: 'NO_TOOL_CALL',
+        fullyIdle: true,
+      });
+    }
+    return ctx.hookManager.runForwarderSmokeTest('codex', eventName, {
+      session_id: 'p0-smoke-codex',
+      turn_id: 'turn-1',
       cwd,
-      toolName: 'edit_file',
-      filePath: path.join(cwd, 'src', 'shared', 'types.ts'),
+      model: 'gpt-6.3-astra',
+      reasoning_effort: 'high',
+      hook_event_name: eventName,
+      tool_name: 'apply_patch',
+      tool_input: { file_path: path.join(cwd, 'src', 'shared', 'types.ts') },
       terminationReason: 'completed',
       fullyIdle: true,
     });

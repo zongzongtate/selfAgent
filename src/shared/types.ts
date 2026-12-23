@@ -1,5 +1,7 @@
 export type AgentKind = 'codex' | 'agy';
 
+export type ClientSurface = 'desktop' | 'cli' | 'ide' | 'managed';
+
 export type RadarStatus =
   | 'running'
   | 'needs_attention'
@@ -14,6 +16,11 @@ export interface AgentRun {
   conversationId: string;
   turnId?: string;
   source: 'managed' | 'hook' | 'heuristic';
+  clientSurface?: ClientSurface;
+  model?: string;
+  modelLabel?: string;
+  reasoningEffort?: string;
+  contextRemainingPercent?: number;
   title: string;
   project: string;
   cwd?: string;
@@ -46,6 +53,11 @@ export interface IncomingRadarEvent {
     | 'heartbeat';
   conversationId: string;
   turnId?: string;
+  clientSurface?: ClientSurface;
+  model?: string;
+  modelLabel?: string;
+  reasoningEffort?: string;
+  contextRemainingPercent?: number;
   title?: string;
   cwd?: string;
   toolName?: string;
@@ -54,6 +66,39 @@ export interface IncomingRadarEvent {
   fullyIdle?: boolean;
   confidence?: RadarConfidence;
   timestamp?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Account Quota & Context Budget Progress Bars (AGY & Codex)
+// ---------------------------------------------------------------------------
+export interface QuotaBucket {
+  id: string;
+  group: string;
+  label: string;
+  window: '5h' | 'weekly' | 'context' | 'credits' | 'other';
+  remainingPercent: number; // 0..100
+  resetAt?: string; // ISO timestamp
+  detail?: string;
+}
+
+export interface AgentQuotaReport {
+  agent: AgentKind;
+  available: boolean;
+  source: 'agy_cli' | 'codex_rate_limits' | 'codex_context_fallback' | 'unavailable';
+  providerLabel?: string;
+  activeModel?: string;
+  activeModelLabel?: string;
+  activeReasoningEffort?: string;
+  buckets: QuotaBucket[];
+  note?: string;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface QuotaSnapshot {
+  agy: AgentQuotaReport;
+  codex: AgentQuotaReport;
+  updatedAt: number;
 }
 
 export interface ConflictAlert {
@@ -413,6 +458,7 @@ export interface WorkbenchBootstrapData {
   snapshots: ProjectSnapshot[];
   diyWidgets: LoadedDiyWidget[];
   radar: RadarSnapshot;
+  quota?: QuotaSnapshot;
   cliStatus: AgyCliStatus;
   hookStatus: HookStatusReport;
   userdataDir: string;

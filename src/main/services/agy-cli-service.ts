@@ -266,6 +266,7 @@ export class AgyCliService {
     this.onRadarEvent({
       agent: 'agy',
       source: 'managed',
+      clientSurface: 'managed',
       eventType: 'turn_start',
       conversationId: session.conversationId,
       title: session.title,
@@ -332,6 +333,7 @@ export class AgyCliService {
     this.onRadarEvent({
       agent: 'codex',
       source: 'managed',
+      clientSurface: 'managed',
       eventType: 'turn_start',
       conversationId: convId,
       title,
@@ -365,6 +367,42 @@ export class AgyCliService {
       session.terminalEventEmitted = true;
     }
     this.onStreamEvent(parsed);
+
+    if (parsed.type === 'init' && parsed.raw && typeof parsed.raw === 'object') {
+      const root = parsed.raw as Record<string, unknown>;
+      const initObj = (root.init && typeof root.init === 'object' ? root.init : root) as Record<
+        string,
+        unknown
+      >;
+      const model =
+        typeof initObj.model === 'string'
+          ? initObj.model
+          : typeof initObj.model_name === 'string'
+            ? initObj.model_name
+            : typeof initObj.modelName === 'string'
+              ? initObj.modelName
+              : undefined;
+      const effort =
+        typeof initObj.effort === 'string'
+          ? initObj.effort
+          : typeof initObj.reasoning_effort === 'string'
+            ? initObj.reasoning_effort
+            : undefined;
+      if (model || effort) {
+        this.onRadarEvent({
+          agent: session.agent,
+          source: 'managed',
+          clientSurface: 'managed',
+          model,
+          reasoningEffort: effort,
+          eventType: 'heartbeat',
+          conversationId: session.conversationId,
+          title: session.title,
+          cwd: session.cwd,
+          confidence: 'high',
+        });
+      }
+    }
 
     if (parsed.type === 'tool_call') {
       this.onRadarEvent({

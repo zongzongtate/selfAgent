@@ -18,6 +18,7 @@ import { HookManager } from './services/hook-manager';
 import { NotificationService } from './services/notification-service';
 import { getDefaultRadarPipeName, RadarPipeCollector } from './services/pipe-collector';
 import { ProcessMonitorService } from './services/process-service';
+import { QuotaService } from './services/quota-service';
 import { SshCredentialService } from './services/ssh-credential-service';
 import { SshService } from './services/ssh-service';
 import { WidgetService } from './services/widget-service';
@@ -36,12 +37,14 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let hudResizingProgrammatically = false;
 let hudMoveSaveTimer: NodeJS.Timeout | null = null;
+let hudResizeTimer: NodeJS.Timeout | null = null;
 
 let store: UserdataStore;
 let radar: RadarEngine;
 let pipeCollector: RadarPipeCollector;
 let hookManager: HookManager;
 let agyCli: AgyCliService;
+let quotaService: QuotaService;
 let processService: ProcessMonitorService;
 let sshService: SshService;
 let sshCredentials: SshCredentialService;
@@ -50,6 +53,7 @@ let clipboardService: ClipboardService;
 let notificationService: NotificationService;
 let widgetService: WidgetService;
 let sweepTimer: NodeJS.Timeout | null = null;
+let quotaTimer: NodeJS.Timeout | null = null;
 
 function resolvePersistentPaths(): { userdataDir: string; defaultProjectDir: string } {
   const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
@@ -123,15 +127,21 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  windowRoles.set(win.webContents.id, 'main');
+  const wcId = win.webContents.id;
+  windowRoles.set(wcId, 'main');
   hardenWindowNavigation(win);
   loadRoute(win, 'main');
-  win.once('ready-to-show', () => win.show());
-  win.on('closed', () => windowRoles.delete(win.webContents.id));
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) win.show();
+  });
+  win.on('closed', () => {
+    windowRoles.delete(wcId);
+    if (mainWindow === win) mainWindow = null;
+  });
   win.on('close', (ev) => {
     if (!isQuitting) {
       ev.preventDefault();
-      win.hide();
+      if (!win.isDestroyed()) win.hide();
     }
   });
   return win;
@@ -163,6 +173,7 @@ function resizeHudKeepingPosition(
   settings: WorkbenchSettings,
   expanded: boolean
 ): void {
+  if (win.isDestroyed()) return;
   const cur = win.getBounds();
   const target = expanded ? HUD_EXPANDED : HUD_COLLAPSED;
 
@@ -186,7 +197,8 @@ function resizeHudKeepingPosition(
     hudIsExpanded = true;
     hudResizingProgrammatically = true;
     win.setBounds({ x: clamped.x, y: clamped.y, width: target.width, height: target.height }, false);
-    setTimeout(() => {
+    if (hudResizeTimer) clearTimeout(hudResizeTimer);
+    hudResizeTimer = setTimeout(() => {
       hudResizingProgrammatically = false;
     }, 120);
   } else {
@@ -196,7 +208,8 @@ function resizeHudKeepingPosition(
     hudIsExpanded = false;
     hudResizingProgrammatically = true;
     win.setBounds({ x: clamped.x, y: clamped.y, width: target.width, height: target.height }, false);
-    setTimeout(() => {
+    if (hudResizeTimer) clearTimeout(hudResizeTimer);
+    hudResizeTimer = setTimeout(() => {
       hudResizingProgrammatically = false;
     }, 120);
   }
@@ -235,14 +248,15 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
     },
   });
 
-  windowRoles.set(win.webContents.id, 'hud');
+  const wcId = win.webContents.id;
+  windowRoles.set(wcId, 'hud');
   hardenWindowNavigation(win);
   win.setAlwaysOnTop(true, 'screen-saver');
   loadRoute(win, 'hud');
 
   // Synchronously track user's dragged position; persist debounced to disk
   win.on('moved', () => {
-    if (hudResizingProgrammatically || win.isDestroyed()) return;
+    if (isQuitting || hudResizingProgrammatically || win.isDestroyed()) return;
     const b = win.getBounds();
     if (!hudIsExpanded) {
       hudCollapsedAnchor = { x: b.x, y: b.y };
@@ -258,12 +272,15 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
     }
     if (hudMoveSaveTimer) clearTimeout(hudMoveSaveTimer);
     hudMoveSaveTimer = setTimeout(() => {
-      if (win.isDestroyed() || !hudCollapsedAnchor) return;
+      if (isQuitting || win.isDestroyed() || !hudCollapsedAnchor) return;
       store.saveSettings({ hudPosition: hudCollapsedAnchor });
     }, 250);
   });
 
-  win.on('closed', () => windowRoles.delete(win.webContents.id));
+  win.on('closed', () => {
+    windowRoles.delete(wcId);
+    if (hudWindow === win) hudWindow = null;
+  });
   return win;
 }
 
@@ -292,26 +309,33 @@ function createCommandWindow(): BrowserWindow {
     },
   });
 
-  windowRoles.set(win.webContents.id, 'command');
+  const wcId = win.webContents.id;
+  windowRoles.set(wcId, 'command');
   hardenWindowNavigation(win);
   loadRoute(win, 'command');
-  win.on('closed', () => windowRoles.delete(win.webContents.id));
+  win.on('closed', () => {
+    windowRoles.delete(wcId);
+    if (commandWindow === win) commandWindow = null;
+  });
   win.on('blur', () => {
-    if (win.isVisible()) win.hide();
+    if (!isQuitting && !win.isDestroyed() && win.isVisible()) win.hide();
   });
   return win;
 }
 
 function broadcastToAll(channel: string, payload: unknown): void {
+  if (isQuitting) return;
   for (const win of [mainWindow, hudWindow, commandWindow]) {
-    if (win && !win.isDestroyed()) {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
       win.webContents.send(channel, payload);
     }
   }
 }
 
 function broadcastHudQuickData(): void {
-  if (!hudWindow || hudWindow.isDestroyed()) return;
+  if (isQuitting || !hudWindow || hudWindow.isDestroyed() || hudWindow.webContents.isDestroyed()) {
+    return;
+  }
   const sshHosts = store.getSshHosts().map((h) => ({
     ...h,
     hasSavedPassword: sshCredentials.hasPassword(h.id),
@@ -321,7 +345,7 @@ function broadcastHudQuickData(): void {
 }
 
 function updateTrayTooltip(): void {
-  if (!tray) return;
+  if (isQuitting || !tray || tray.isDestroyed()) return;
   const snap = radar.getSnapshot();
   tray.setToolTip(
     `SelfTool 工作台 · AI运行 ${snap.counts.running} · 待处理 ${snap.counts.needsAttention} · 刚完成 ${snap.counts.completedUnseen}`
@@ -332,6 +356,16 @@ function broadcastRadar(): void {
   const snap = radar.getSnapshot();
   broadcastToAll('push:radar-updated', snap);
   updateTrayTooltip();
+}
+
+async function broadcastQuota(forceRefresh = false): Promise<void> {
+  if (isQuitting || !quotaService) return;
+  try {
+    const snap = await quotaService.getSnapshot(forceRefresh);
+    broadcastToAll('push:quota-updated', snap);
+  } catch {
+    // non-fatal
+  }
 }
 
 function handleIncomingRadarEvent(event: IncomingRadarEvent): void {
@@ -353,11 +387,16 @@ function handleIncomingRadarEvent(event: IncomingRadarEvent): void {
   const soundEnabled = radar.getSnapshot().focus.soundEnabled;
   for (const intent of notifications) {
     notificationService.notify(intent, soundEnabled, () => {
-      mainWindow?.show();
-      mainWindow?.focus();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
     });
   }
   broadcastRadar();
+  if (event.eventType === 'turn_complete') {
+    void broadcastQuota(true);
+  }
 }
 
 function registerShortcuts(settings: WorkbenchSettings): void {
@@ -372,7 +411,7 @@ function registerShortcuts(settings: WorkbenchSettings): void {
   };
 
   safeRegister(settings.shortcuts.toggleMain, () => {
-    if (!mainWindow) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isVisible() && mainWindow.isFocused()) {
       mainWindow.hide();
     } else {
@@ -382,7 +421,7 @@ function registerShortcuts(settings: WorkbenchSettings): void {
   });
 
   safeRegister(settings.shortcuts.toggleCommandBar, () => {
-    if (!commandWindow) return;
+    if (!commandWindow || commandWindow.isDestroyed()) return;
     if (commandWindow.isVisible()) {
       commandWindow.hide();
     } else {
@@ -392,7 +431,7 @@ function registerShortcuts(settings: WorkbenchSettings): void {
   });
 
   safeRegister(settings.shortcuts.toggleHud, () => {
-    if (!hudWindow) return;
+    if (!hudWindow || hudWindow.isDestroyed()) return;
     if (hudWindow.isVisible()) {
       hudWindow.hide();
     } else {
@@ -409,21 +448,25 @@ function setupTray(): void {
       {
         label: '打开主工作台',
         click: () => {
-          mainWindow?.show();
-          mainWindow?.focus();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            mainWindow.focus();
+          }
         },
       },
       {
         label: '呼出 AGY 命令栏 (Alt+Space)',
         click: () => {
-          commandWindow?.show();
-          commandWindow?.focus();
+          if (commandWindow && !commandWindow.isDestroyed()) {
+            commandWindow.show();
+            commandWindow.focus();
+          }
         },
       },
       {
         label: '显示/隐藏悬浮 HUD',
         click: () => {
-          if (!hudWindow) return;
+          if (!hudWindow || hudWindow.isDestroyed()) return;
           if (hudWindow.isVisible()) hudWindow.hide();
           else hudWindow.showInactive();
         },
@@ -448,45 +491,51 @@ function setupTray(): void {
 
   tray.setContextMenu(buildMenu());
   tray.on('click', () => {
-    mainWindow?.show();
-    mainWindow?.focus();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 }
 
 function handleWindowControl(action: string): void {
+  if (isQuitting) return;
   const settings = store.getSettings();
+  const main = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const cmd = commandWindow && !commandWindow.isDestroyed() ? commandWindow : null;
+  const hud = hudWindow && !hudWindow.isDestroyed() ? hudWindow : null;
   switch (action) {
     case 'minimize':
-      mainWindow?.minimize();
+      main?.minimize();
       break;
     case 'maximize':
-      if (mainWindow?.isMaximized()) mainWindow.unmaximize();
-      else mainWindow?.maximize();
+      if (main?.isMaximized()) main.unmaximize();
+      else main?.maximize();
       break;
     case 'hide':
     case 'close':
-      mainWindow?.hide();
+      main?.hide();
       break;
     case 'show-main':
-      mainWindow?.show();
-      mainWindow?.focus();
+      main?.show();
+      main?.focus();
       break;
     case 'toggle-command':
-      if (commandWindow?.isVisible()) commandWindow.hide();
+      if (cmd?.isVisible()) cmd.hide();
       else {
-        commandWindow?.show();
-        commandWindow?.focus();
+        cmd?.show();
+        cmd?.focus();
       }
       break;
     case 'toggle-hud':
-      if (hudWindow?.isVisible()) hudWindow.hide();
-      else hudWindow?.showInactive();
+      if (hud?.isVisible()) hud.hide();
+      else hud?.showInactive();
       break;
     case 'hud-expand':
-      if (hudWindow) resizeHudKeepingPosition(hudWindow, settings, true);
+      if (hud) resizeHudKeepingPosition(hud, settings, true);
       break;
     case 'hud-collapse':
-      if (hudWindow) resizeHudKeepingPosition(hudWindow, settings, false);
+      if (hud) resizeHudKeepingPosition(hud, settings, false);
       break;
   }
 }
@@ -496,7 +545,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
@@ -543,6 +592,8 @@ if (!gotLock) {
       }
     );
 
+    quotaService = new QuotaService(() => agyCli.resolveAgyExecutable());
+
     widgetService = new WidgetService(store.widgetsDir, (widgets) => {
       broadcastToAll('push:diy-widgets-reloaded', widgets);
     });
@@ -554,6 +605,7 @@ if (!gotLock) {
       pipeCollector,
       hookManager,
       agyCli,
+      quotaService,
       processService,
       sshService,
       sshCredentials,
@@ -562,8 +614,9 @@ if (!gotLock) {
       notificationService,
       widgetService,
       getWindowRole: (id) => windowRoles.get(id),
-      getMainWindow: () => mainWindow,
+      getMainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
       broadcastRadar,
+      broadcastQuota: () => broadcastQuota(false),
       broadcastHudQuickData,
       onSettingsUpdated: (updated) => {
         registerShortcuts(updated);
@@ -575,7 +628,7 @@ if (!gotLock) {
             fontScale: updated.fontScale || 'normal',
           });
         }
-        if (hudWindow) {
+        if (hudWindow && !hudWindow.isDestroyed()) {
           if (updated.hudEnabled) {
             hudWindow.showInactive();
           } else {
@@ -594,7 +647,14 @@ if (!gotLock) {
     setupTray();
     registerShortcuts(settings);
 
+    // Kick off non-blocking initial quota fetch and periodic refresh (every 2 min)
+    void broadcastQuota(true);
+    quotaTimer = setInterval(() => {
+      void broadcastQuota(true);
+    }, 120_000);
+
     sweepTimer = setInterval(() => {
+      if (isQuitting) return;
       const { removedIds, markedUnknownIds } = radar.sweep(Date.now());
       if (removedIds.length > 0 || markedUnknownIds.length > 0) {
         broadcastRadar();
@@ -605,8 +665,26 @@ if (!gotLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     globalShortcut.unregisterAll();
-    if (sweepTimer) clearInterval(sweepTimer);
-    if (hudMoveSaveTimer) clearTimeout(hudMoveSaveTimer);
+    if (sweepTimer) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+    if (quotaTimer) {
+      clearInterval(quotaTimer);
+      quotaTimer = null;
+    }
+    if (hudMoveSaveTimer) {
+      clearTimeout(hudMoveSaveTimer);
+      hudMoveSaveTimer = null;
+    }
+    if (hudResizeTimer) {
+      clearTimeout(hudResizeTimer);
+      hudResizeTimer = null;
+    }
+    if (tray && !tray.isDestroyed()) {
+      tray.destroy();
+      tray = null;
+    }
     agyCli?.dispose();
     widgetService?.stopWatching();
     void pipeCollector?.stop();

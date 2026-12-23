@@ -6,6 +6,7 @@ import type { HookStatusReport } from '../../shared/types';
 import { getDefaultRadarPipeName } from './pipe-collector';
 
 const HOOK_MARKER = 'radar-forwarder.mjs';
+const AGY_NAMED_HOOK_KEY = 'selftool-radar';
 
 interface HookHandlerEntry {
   type: 'command';
@@ -13,18 +14,27 @@ interface HookHandlerEntry {
   timeout?: number;
 }
 
-interface HookMatcherEntry {
+interface HookMatcherGroup {
   matcher?: string;
-  hooks?: HookHandlerEntry[];
-  type?: 'command';
-  command?: string;
-  timeout?: number;
+  hooks: HookHandlerEntry[];
 }
 
-interface HooksJsonDoc {
-  hooks?: Record<string, HookMatcherEntry[]>;
+interface CodexHooksFile {
+  description?: string;
+  hooks?: Record<string, HookMatcherGroup[]>;
+}
+
+interface AgyNamedHookSpec {
+  enabled?: boolean;
+  SessionStart?: HookHandlerEntry[];
+  PreInvocation?: HookHandlerEntry[];
+  PostToolUse?: HookMatcherGroup[];
+  PostInvocation?: HookHandlerEntry[];
+  Stop?: HookHandlerEntry[];
   [key: string]: unknown;
 }
+
+type JsonObject = Record<string, unknown>;
 
 function quoteWinPath(p: string): string {
   return `"${p.replace(/"/g, '\\"')}"`;
@@ -44,8 +54,8 @@ function resolveNodeExe(): string {
 
 /**
  * Returns a permanent, real filesystem path under `%LOCALAPPDATA%\SelfTool\hooks\`
- * so external `node.exe` invoked by Codex/AGY can always execute the forwarder
- * even when Electron is packaged as ASAR or Portable EXE (whose temp dir is wiped on exit).
+ * so external `node.exe` invoked by Codex Desktop/CLI and Antigravity 2.0 Desktop/CLI
+ * can always execute the forwarder even when Electron is packaged as ASAR or Portable EXE.
  */
 export function getStableForwarderPath(): string {
   const localAppData =
@@ -63,12 +73,18 @@ export class HookManager {
   constructor(
     private readonly bundledForwarderSource: string,
     pipeName: string = getDefaultRadarPipeName(),
-    stableTargetOverride?: string
+    stableTargetOverride?: string,
+    pathsOverride?: {
+      codexHooksPath?: string;
+      codexConfigPath?: string;
+      agyHooksPath?: string;
+    }
   ) {
     const home = os.homedir();
-    this.codexHooksPath = path.join(home, '.codex', 'hooks.json');
-    this.codexConfigPath = path.join(home, '.codex', 'config.toml');
-    this.agyHooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+    this.codexHooksPath = pathsOverride?.codexHooksPath || path.join(home, '.codex', 'hooks.json');
+    this.codexConfigPath = pathsOverride?.codexConfigPath || path.join(home, '.codex', 'config.toml');
+    this.agyHooksPath =
+      pathsOverride?.agyHooksPath || path.join(home, '.gemini', 'config', 'hooks.json');
     this.pipeName = pipeName;
     this.forwarderPath = stableTargetOverride || getStableForwarderPath();
   }
@@ -93,13 +109,13 @@ export class HookManager {
   }
 
   /**
-   * Strict reader: distinguishes ENOENT (returns empty doc) from parse/IO errors
+   * Strict JSON object reader: distinguishes ENOENT (returns `{}`) from parse/IO errors
    * (throws to refuse overwriting a user's existing hooks.json).
    */
-  private readHooksFileStrict(filePath: string): { existed: boolean; doc: HooksJsonDoc } {
-    if (!fs.existsSync(filePath)) return { existed: false, doc: { hooks: {} } };
+  private readJsonObjectStrict(filePath: string): { existed: boolean; doc: JsonObject } {
+    if (!fs.existsSync(filePath)) return { existed: false, doc: {} };
     const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-    if (!raw.trim()) return { existed: true, doc: { hooks: {} } };
+    if (!raw.trim()) return { existed: true, doc: {} };
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -113,11 +129,7 @@ export class HookManager {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error(`现有配置文件 ${filePath} 结构非法，已拒绝覆盖`);
     }
-    const doc = parsed as HooksJsonDoc;
-    if (!doc.hooks || typeof doc.hooks !== 'object') {
-      doc.hooks = {};
-    }
-    return { existed: true, doc };
+    return { existed: true, doc: parsed as JsonObject };
   }
 
   private isInstalledInFile(filePath: string): boolean {
@@ -130,33 +142,43 @@ export class HookManager {
     }
   }
 
-  private stripSelfToolHooks(doc: HooksJsonDoc): HooksJsonDoc {
-    if (!doc.hooks) return doc;
-    for (const key of Object.keys(doc.hooks)) {
-      const arr = doc.hooks[key];
-      if (!Array.isArray(arr)) continue;
-      doc.hooks[key] = arr
-        .map((entry) => {
-          if (entry.command && entry.command.includes(HOOK_MARKER)) {
-            return null;
+  private stripSelfToolFromHooksMap(
+    hooksMap: Record<string, unknown>
+  ): Record<string, HookMatcherGroup[]> {
+    const cleaned: Record<string, HookMatcherGroup[]> = {};
+    for (const [key, value] of Object.entries(hooksMap)) {
+      if (!Array.isArray(value)) continue;
+      const keptGroups: HookMatcherGroup[] = [];
+      for (const rawGroup of value) {
+        if (!rawGroup || typeof rawGroup !== 'object') continue;
+        const entry = rawGroup as {
+          matcher?: string;
+          hooks?: HookHandlerEntry[];
+          command?: string;
+        };
+        if (entry.command && entry.command.includes(HOOK_MARKER)) {
+          continue;
+        }
+        if (Array.isArray(entry.hooks)) {
+          const keptHandlers = entry.hooks.filter((h) => !h?.command?.includes(HOOK_MARKER));
+          if (keptHandlers.length > 0) {
+            keptGroups.push({
+              ...(entry.matcher !== undefined ? { matcher: entry.matcher } : {}),
+              hooks: keptHandlers,
+            });
           }
-          if (Array.isArray(entry.hooks)) {
-            const kept = entry.hooks.filter((h) => !h.command?.includes(HOOK_MARKER));
-            if (kept.length === 0) return null;
-            return { ...entry, hooks: kept };
-          }
-          return entry;
-        })
-        .filter((x): x is HookMatcherEntry => x !== null);
-
-      if (doc.hooks[key].length === 0) {
-        delete doc.hooks[key];
+          continue;
+        }
+        keptGroups.push(rawGroup as HookMatcherGroup);
+      }
+      if (keptGroups.length > 0) {
+        cleaned[key] = keptGroups;
       }
     }
-    return doc;
+    return cleaned;
   }
 
-  private writeHooksAtomicWithBackup(filePath: string, doc: HooksJsonDoc, existed: boolean): void {
+  private writeHooksAtomicWithBackup(filePath: string, doc: unknown, existed: boolean): void {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     if (existed && fs.existsSync(filePath)) {
       fs.copyFileSync(filePath, `${filePath}.selftool.bak`);
@@ -167,92 +189,152 @@ export class HookManager {
   }
 
   /**
-   * Installs Codex lifecycle hooks ONLY in `~/.codex/hooks.json`.
-   * Explicitly NEVER modifies `~/.codex/config.toml` so existing `notify`
-   * (e.g. codex-computer-use.exe) remains 100% untouched.
+   * Installs Codex Desktop & CLI lifecycle hooks in `~/.codex/hooks.json`
+   * matching `codex-rs` `HooksFile` (`#[serde(deny_unknown_fields)]`: `{ description?, hooks }`).
+   * - Omits `PreToolUse` so passive monitoring never slows down or gates tool calls.
+   * - Caps `Interrupt` & `SessionEnd` timeout at 3s (Codex clamps >3s with warnings).
+   * - Explicitly NEVER modifies `~/.codex/config.toml` so existing `notify` remains untouched.
    */
   public installCodexHooks(): { ok: boolean; path: string } {
     this.ensureForwarderDeployed();
-    const { existed, doc: rawDoc } = this.readHooksFileStrict(this.codexHooksPath);
-    const doc = this.stripSelfToolHooks(rawDoc);
-    doc.hooks = doc.hooks || {};
+    const { existed, doc: rawDoc } = this.readJsonObjectStrict(this.codexHooksPath);
+    const existingHooksMap =
+      rawDoc.hooks && typeof rawDoc.hooks === 'object' && !Array.isArray(rawDoc.hooks)
+        ? (rawDoc.hooks as Record<string, unknown>)
+        : {};
+    const hooks = this.stripSelfToolFromHooksMap(existingHooksMap);
 
-    const events: Array<{ name: string; matcher?: string }> = [
-      { name: 'UserPromptSubmit' },
-      { name: 'PreToolUse', matcher: '.*' },
-      { name: 'PostToolUse', matcher: '.*' },
-      { name: 'PermissionRequest', matcher: '.*' },
-      { name: 'Stop' },
-      { name: 'Interrupt' },
+    const events: Array<{ name: string; matcher?: string; timeout: number }> = [
+      { name: 'SessionStart', timeout: 5 },
+      { name: 'UserPromptSubmit', timeout: 5 },
+      { name: 'PostToolUse', matcher: '.*', timeout: 5 },
+      { name: 'PermissionRequest', matcher: '.*', timeout: 5 },
+      { name: 'Stop', timeout: 5 },
+      { name: 'Interrupt', timeout: 3 },
+      { name: 'SessionEnd', timeout: 3 },
     ];
 
     for (const ev of events) {
-      const existing = Array.isArray(doc.hooks[ev.name]) ? doc.hooks[ev.name] : [];
-      const entry: HookMatcherEntry = {
+      const existing = Array.isArray(hooks[ev.name]) ? hooks[ev.name] : [];
+      const entry: HookMatcherGroup = {
         ...(ev.matcher ? { matcher: ev.matcher } : {}),
         hooks: [
           {
             type: 'command',
             command: this.buildCommand('codex', ev.name),
-            timeout: 5,
+            timeout: ev.timeout,
           },
         ],
       };
-      doc.hooks[ev.name] = [...existing, entry];
+      hooks[ev.name] = [...existing, entry];
     }
 
-    this.writeHooksAtomicWithBackup(this.codexHooksPath, doc, existed);
+    const out: CodexHooksFile = {
+      ...(typeof rawDoc.description === 'string' ? { description: rawDoc.description } : {}),
+      hooks,
+    };
+    this.writeHooksAtomicWithBackup(this.codexHooksPath, out, existed);
     return { ok: true, path: this.codexHooksPath };
   }
 
   public uninstallCodexHooks(): { ok: boolean } {
     if (!fs.existsSync(this.codexHooksPath)) return { ok: true };
-    const { existed, doc: rawDoc } = this.readHooksFileStrict(this.codexHooksPath);
-    const doc = this.stripSelfToolHooks(rawDoc);
-    this.writeHooksAtomicWithBackup(this.codexHooksPath, doc, existed);
+    const { existed, doc: rawDoc } = this.readJsonObjectStrict(this.codexHooksPath);
+    const existingHooksMap =
+      rawDoc.hooks && typeof rawDoc.hooks === 'object' && !Array.isArray(rawDoc.hooks)
+        ? (rawDoc.hooks as Record<string, unknown>)
+        : {};
+    const hooks = this.stripSelfToolFromHooksMap(existingHooksMap);
+    const out: CodexHooksFile = {
+      ...(typeof rawDoc.description === 'string' ? { description: rawDoc.description } : {}),
+      hooks,
+    };
+    this.writeHooksAtomicWithBackup(this.codexHooksPath, out, existed);
     return { ok: true };
   }
 
+  private stripLegacyAgyHooks(doc: JsonObject): JsonObject {
+    const next: JsonObject = { ...doc };
+    delete next[AGY_NAMED_HOOK_KEY];
+
+    // Also clean up any legacy SelfTool entries written under an old `doc.hooks` wrapper
+    if (next.hooks && typeof next.hooks === 'object' && !Array.isArray(next.hooks)) {
+      const cleaned = this.stripSelfToolFromHooksMap(next.hooks as Record<string, unknown>);
+      if (Object.keys(cleaned).length === 0) {
+        delete next.hooks;
+      } else {
+        next.hooks = cleaned;
+      }
+    }
+    return next;
+  }
+
   /**
-   * Installs Antigravity lifecycle hooks in `~/.gemini/config/hooks.json`.
+   * Installs Antigravity 2.0 Desktop / CLI / IDE global hooks in `~/.gemini/config/hooks.json`
+   * matching the official Antigravity named-hook spec:
+   * - Top-level named key `"selftool-radar"` (never touches other user named hooks).
+   * - Flat handler arrays for `SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`.
+   * - Grouped `{ matcher: "*", hooks: [...] }` ONLY for `PostToolUse`.
+   * - Intentionally omits `PreToolUse` so passive radar NEVER interferes with permission prompts.
    */
   public installAgyHooks(): { ok: boolean; path: string } {
     this.ensureForwarderDeployed();
-    const { existed, doc: rawDoc } = this.readHooksFileStrict(this.agyHooksPath);
-    const doc = this.stripSelfToolHooks(rawDoc);
-    doc.hooks = doc.hooks || {};
+    const { existed, doc: rawDoc } = this.readJsonObjectStrict(this.agyHooksPath);
+    const doc = this.stripLegacyAgyHooks(rawDoc);
 
-    const events: Array<{ name: string; matcher?: string }> = [
-      { name: 'SessionStart' },
-      { name: 'PreInvocation' },
-      { name: 'PreToolUse', matcher: '*' },
-      { name: 'PostToolUse', matcher: '*' },
-      { name: 'Stop' },
-    ];
+    const spec: AgyNamedHookSpec = {
+      enabled: true,
+      SessionStart: [
+        {
+          type: 'command',
+          command: this.buildCommand('agy', 'SessionStart'),
+          timeout: 5,
+        },
+      ],
+      PreInvocation: [
+        {
+          type: 'command',
+          command: this.buildCommand('agy', 'PreInvocation'),
+          timeout: 5,
+        },
+      ],
+      PostToolUse: [
+        {
+          matcher: '*',
+          hooks: [
+            {
+              type: 'command',
+              command: this.buildCommand('agy', 'PostToolUse'),
+              timeout: 5,
+            },
+          ],
+        },
+      ],
+      PostInvocation: [
+        {
+          type: 'command',
+          command: this.buildCommand('agy', 'PostInvocation'),
+          timeout: 5,
+        },
+      ],
+      Stop: [
+        {
+          type: 'command',
+          command: this.buildCommand('agy', 'Stop'),
+          timeout: 5,
+        },
+      ],
+    };
 
-    for (const ev of events) {
-      const existing = Array.isArray(doc.hooks[ev.name]) ? doc.hooks[ev.name] : [];
-      const entry: HookMatcherEntry = {
-        ...(ev.matcher ? { matcher: ev.matcher } : {}),
-        hooks: [
-          {
-            type: 'command',
-            command: this.buildCommand('agy', ev.name),
-            timeout: 5,
-          },
-        ],
-      };
-      doc.hooks[ev.name] = [...existing, entry];
-    }
-
+    doc[AGY_NAMED_HOOK_KEY] = spec;
     this.writeHooksAtomicWithBackup(this.agyHooksPath, doc, existed);
     return { ok: true, path: this.agyHooksPath };
   }
 
   public uninstallAgyHooks(): { ok: boolean } {
     if (!fs.existsSync(this.agyHooksPath)) return { ok: true };
-    const { existed, doc: rawDoc } = this.readHooksFileStrict(this.agyHooksPath);
-    const doc = this.stripSelfToolHooks(rawDoc);
+    const { existed, doc: rawDoc } = this.readJsonObjectStrict(this.agyHooksPath);
+    const doc = this.stripLegacyAgyHooks(rawDoc);
     this.writeHooksAtomicWithBackup(this.agyHooksPath, doc, existed);
     return { ok: true };
   }
@@ -288,7 +370,7 @@ export class HookManager {
 
   /**
    * P0 Live Self-Test: runs the deployed `radar-forwarder.mjs` subprocess simulating
-   * Codex/AGY hook stdin payloads to verify stdout `{}` + exit 0 + Named Pipe delivery.
+   * Codex Desktop / Antigravity 2.0 Desktop hook stdin payloads to verify stdout + exit 0 + Named Pipe delivery.
    */
   public runForwarderSmokeTest(
     agent: 'codex' | 'agy',

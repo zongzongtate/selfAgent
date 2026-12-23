@@ -1,6 +1,7 @@
 import type {
   AgentRun, ConflictAlert, FocusModeState, IncomingRadarEvent, RadarSnapshot,
 } from './types';
+import { parseModelAndEffort } from './model-meta';
 
 export type RadarNotificationIntent = {
   kind: 'completed' | 'needs_attention' | 'all_done' | 'conflict';
@@ -61,6 +62,12 @@ export class RadarEngine {
 
     const keepHigh = previous?.confidence === 'high' && confidence === 'low';
     const reset = !keepHigh && (differentTurn || (starting && previous?.status !== 'running'));
+    const meta = event.model !== undefined || event.reasoningEffort !== undefined
+      ? parseModelAndEffort(
+          agent, event.model ?? previous?.model,
+          event.reasoningEffort ?? (reset ? undefined : previous?.reasoningEffort),
+        )
+      : undefined;
     const cwd = event.cwd ?? previous?.cwd;
     const project = cwd?.split(/[\\/]/).filter(Boolean).at(-1) || '未知项目';
     const sameProject = previous?.cwd === cwd || pathKey(previous?.cwd ?? '') === pathKey(cwd ?? '');
@@ -68,6 +75,11 @@ export class RadarEngine {
       id, agent, conversationId, cwd, project,
       turnId: reset ? event.turnId : event.turnId ?? previous?.turnId,
       source: keepHigh ? previous.source : source,
+      clientSurface: event.clientSurface ?? previous?.clientSurface,
+      model: meta?.model ?? previous?.model,
+      modelLabel: event.modelLabel ?? (event.model ? meta?.modelLabel : undefined) ?? previous?.modelLabel,
+      reasoningEffort: meta ? meta.reasoningEffort : previous?.reasoningEffort,
+      contextRemainingPercent: event.contextRemainingPercent ?? previous?.contextRemainingPercent,
       confidence: keepHigh ? 'high' : confidence,
       title: event.title ?? previous?.title ?? project,
       branch: cwd ? this.git.get(pathKey(cwd))?.branch : undefined,
@@ -153,6 +165,11 @@ export class RadarEngine {
           cwd: existingTarget.cwd ?? oldRun.cwd,
           branch: existingTarget.branch ?? oldRun.branch,
           lastTool: existingTarget.lastTool ?? oldRun.lastTool,
+          clientSurface: existingTarget.clientSurface ?? oldRun.clientSurface,
+          model: existingTarget.model ?? oldRun.model,
+          modelLabel: existingTarget.modelLabel ?? oldRun.modelLabel,
+          reasoningEffort: existingTarget.reasoningEffort ?? oldRun.reasoningEffort,
+          contextRemainingPercent: existingTarget.contextRemainingPercent ?? oldRun.contextRemainingPercent,
           source: existingTarget.source === 'managed' || oldRun.source === 'managed'
             ? 'managed'
             : existingTarget.source,

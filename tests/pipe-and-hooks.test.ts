@@ -56,26 +56,34 @@ describe('P0 Hook Forwarder & Named Pipe Collector Integration', () => {
     expect(r1.exitCode).toBe(0);
     expect(r1.stdout).toBe('{}');
 
-    // 2. AGY edits the same file -> triggers multi-agent conflict alert
-    const r2 = await hm.runForwarderSmokeTest('agy', 'PreToolUse', {
+    // 2. AGY Desktop edits the same file -> triggers multi-agent conflict alert & parses model/effort/surface
+    const r2 = await hm.runForwarderSmokeTest('agy', 'PostToolUse', {
       conversationId: 'agy-c1',
       cwd: 'd:/tools/self-tool',
-      toolName: 'edit_file',
-      toolInput: { Path: 'src/shared/types.ts' },
+      workspacePaths: ['d:/tools/self-tool'],
+      modelName: 'gemini-4-neon-xhigh',
+      transcriptPath: 'C:\\Users\\test\\.gemini\\antigravity\\brain\\agy-c1\\transcript.jsonl',
+      toolCall: {
+        id: 'tool-1',
+        name: 'edit_file',
+        args: { Path: 'src/shared/types.ts' },
+      },
     });
     expect(r2.exitCode).toBe(0);
     expect(r2.stdout).toBe('{}');
 
-    // 3. Codex edits same file
-    const r3 = await hm.runForwarderSmokeTest('codex', 'PreToolUse', {
+    // 3. Codex Desktop edits same file
+    const r3 = await hm.runForwarderSmokeTest('codex', 'PostToolUse', {
       session_id: 'codex-s1',
       cwd: 'D:\\tools\\self-tool',
+      model: 'gpt-6.3-astra',
+      reasoning_effort: 'high',
       tool_name: 'apply_patch',
-      file_path: 'src/shared/types.ts',
+      tool_input: { file_path: 'src/shared/types.ts' },
     });
     expect(r3.exitCode).toBe(0);
 
-    await new Promise((res) => setTimeout(res, 140));
+    await new Promise((res) => setTimeout(res, 160));
 
     expect(received.length).toBe(3);
     const snap = radar.getSnapshot();
@@ -83,15 +91,28 @@ describe('P0 Hook Forwarder & Named Pipe Collector Integration', () => {
     expect(snap.conflicts.length).toBeGreaterThanOrEqual(1);
     expect(snap.conflicts[0].severity).toBe('high');
 
-    // 4. AGY Stop with fullyIdle=false stays running
+    const agyActive = snap.runs.find((x) => x.agent === 'agy');
+    expect(agyActive?.clientSurface).toBe('desktop');
+    expect(agyActive?.model).toBe('gemini-4-neon-xhigh');
+    expect(agyActive?.modelLabel).toBe('Gemini Neon');
+    expect(agyActive?.reasoningEffort).toBe('xhigh');
+    expect(agyActive?.lastTool).toBe('edit_file');
+
+    const codexActive = snap.runs.find((x) => x.agent === 'codex');
+    expect(codexActive?.model).toBe('gpt-6.3-astra');
+    expect(codexActive?.reasoningEffort).toBe('high');
+
+    // 4. AGY Stop with fullyIdle=false stays running AND outputs {"decision":"allow"}
     const r4 = await hm.runForwarderSmokeTest('agy', 'Stop', {
       conversationId: 'agy-c1',
       cwd: 'd:/tools/self-tool',
-      terminationReason: 'completed',
+      modelName: 'gemini-4-neon-xhigh',
+      terminationReason: 'NO_TOOL_CALL',
       fullyIdle: false,
     });
     expect(r4.exitCode).toBe(0);
-    await new Promise((res) => setTimeout(res, 90));
+    expect(r4.stdout).toBe('{"decision":"allow"}');
+    await new Promise((res) => setTimeout(res, 100));
 
     const agyRun = radar.getSnapshot().runs.find((x) => x.agent === 'agy');
     expect(agyRun?.status).toBe('running');
@@ -101,14 +122,145 @@ describe('P0 Hook Forwarder & Named Pipe Collector Integration', () => {
     await hm.runForwarderSmokeTest('codex', 'Stop', {
       session_id: 'codex-s1',
       cwd: 'D:\\tools\\self-tool',
+      model: 'gpt-6.3-astra',
       terminationReason: 'completed',
       fullyIdle: true,
     });
-    await new Promise((res) => setTimeout(res, 90));
+    await new Promise((res) => setTimeout(res, 100));
 
     const codexRun = radar.getSnapshot().runs.find((x) => x.agent === 'codex');
     expect(codexRun?.status).toBe('completed_unseen');
 
+    await collector.stop();
+  });
+
+  it('installs and uninstalls official AGY 2.0 Desktop named-hook schema and Codex Desktop HooksFile cleanly', () => {
+    const dir = makeTempDir('selftool-hooks-schema-');
+    const agyHooksPath = path.join(dir, 'agy-hooks.json');
+    const codexHooksPath = path.join(dir, 'codex-hooks.json');
+    const codexConfigPath = path.join(dir, 'config.toml');
+    const stableForwarder = path.join(dir, 'radar-forwarder.mjs');
+
+    // Seed existing user custom hooks to verify non-destructive merge/uninstall
+    fs.writeFileSync(
+      agyHooksPath,
+      JSON.stringify({
+        'user-linter': {
+          PostToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: 'echo lint' }] }],
+        },
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: '*',
+              hooks: [{ type: 'command', command: 'node "C:\\old\\radar-forwarder.mjs" --agent agy' }],
+            },
+          ],
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      codexHooksPath,
+      JSON.stringify({
+        description: 'My Codex Hooks',
+        hooks: {
+          Stop: [{ hooks: [{ type: 'command', command: 'echo custom-stop', timeout: 10 }] }],
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(codexConfigPath, 'notify = ["codex-computer-use.exe", "turn-ended"]\n', 'utf8');
+
+    const hm = new HookManager(forwarderPath, '\\\\.\\pipe\\test-pipe', stableForwarder, {
+      agyHooksPath,
+      codexHooksPath,
+      codexConfigPath,
+    });
+
+    hm.installAgyHooks();
+    const agyDoc = JSON.parse(fs.readFileSync(agyHooksPath, 'utf8'));
+    expect(agyDoc['user-linter']).toBeDefined();
+    expect(agyDoc.hooks).toBeUndefined(); // legacy wrapper stripped cleanly
+    expect(agyDoc['selftool-radar']).toBeDefined();
+    expect(agyDoc['selftool-radar'].enabled).toBe(true);
+    expect(agyDoc['selftool-radar'].PreToolUse).toBeUndefined(); // never gates tool permissions
+    expect(Array.isArray(agyDoc['selftool-radar'].SessionStart)).toBe(true);
+    expect(agyDoc['selftool-radar'].SessionStart[0].type).toBe('command'); // flat array!
+    expect(agyDoc['selftool-radar'].Stop[0].type).toBe('command'); // flat array!
+    expect(agyDoc['selftool-radar'].PostToolUse[0].matcher).toBe('*'); // grouped!
+    expect(agyDoc['selftool-radar'].PostToolUse[0].hooks[0].type).toBe('command');
+
+    hm.installCodexHooks();
+    const codexDoc = JSON.parse(fs.readFileSync(codexHooksPath, 'utf8'));
+    expect(Object.keys(codexDoc).sort()).toEqual(['description', 'hooks']); // strict HooksFile
+    expect(codexDoc.hooks.PreToolUse).toBeUndefined();
+    expect(codexDoc.hooks.Stop).toHaveLength(2); // preserved custom-stop + added selftool
+    expect(codexDoc.hooks.Interrupt[0].hooks[0].timeout).toBeLessThanOrEqual(3);
+    expect(codexDoc.hooks.SessionEnd[0].hooks[0].timeout).toBeLessThanOrEqual(3);
+
+    // Uninstall leaves user hooks intact and config.toml untouched
+    hm.uninstallAgyHooks();
+    const agyAfter = JSON.parse(fs.readFileSync(agyHooksPath, 'utf8'));
+    expect(agyAfter['selftool-radar']).toBeUndefined();
+    expect(agyAfter['user-linter']).toBeDefined();
+
+    hm.uninstallCodexHooks();
+    const codexAfter = JSON.parse(fs.readFileSync(codexHooksPath, 'utf8'));
+    expect(codexAfter.hooks.Stop).toHaveLength(1);
+    expect(codexAfter.hooks.Stop[0].hooks[0].command).toBe('echo custom-stop');
+    expect(fs.readFileSync(codexConfigPath, 'utf8')).toContain('codex-computer-use.exe');
+  });
+
+  it('reads Codex Desktop originator, reasoning effort, and context remaining % from transcript_path metadata', async () => {
+    const pipeName = `\\\\.\\pipe\\self-tool-codex-meta-${process.pid}-${Date.now()}`;
+    const dir = makeTempDir('selftool-codex-transcript-');
+    const transcriptFile = path.join(dir, 'rollout-desktop.jsonl');
+    fs.writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id: 'codex-desk-1', originator: 'Codex Desktop', source: 'vscode' },
+        }),
+        JSON.stringify({
+          type: 'turn_context',
+          payload: { model: 'gpt-6.3-astra', effort: 'xhigh' },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: { model_context_window: 200000, last_token_usage: { total_tokens: 50000 } },
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const received: IncomingRadarEvent[] = [];
+    const radar = new RadarEngine();
+    const collector = new RadarPipeCollector(pipeName, (evt) => {
+      received.push(evt);
+      radar.ingest(evt);
+    });
+    await collector.start();
+
+    const hm = new HookManager(forwarderPath, pipeName, path.join(dir, 'radar-forwarder.mjs'));
+    const res = await hm.runForwarderSmokeTest('codex', 'UserPromptSubmit', {
+      session_id: 'codex-desk-1',
+      cwd: 'D:\\tools\\self-tool',
+      model: 'gpt-6.3-astra',
+      transcript_path: transcriptFile,
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toBe('{}');
+
+    await new Promise((r) => setTimeout(r, 120));
+    const run = radar.getSnapshot().runs.find((x) => x.conversationId === 'codex-desk-1');
+    expect(run?.clientSurface).toBe('desktop');
+    expect(run?.model).toBe('gpt-6.3-astra');
+    expect(run?.reasoningEffort).toBe('xhigh');
+    expect(run?.contextRemainingPercent).toBe(75);
     await collector.stop();
   });
 

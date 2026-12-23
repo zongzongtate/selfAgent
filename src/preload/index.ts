@@ -10,6 +10,7 @@ import type {
   LoadedDiyWidget,
   ProcessInfo,
   ProjectSnapshot,
+  QuotaSnapshot,
   RadarSnapshot,
   SshExecResult,
   SshHostProfile,
@@ -88,6 +89,8 @@ export interface WorkbenchApi {
   ) => Promise<{ ok: boolean; error?: string }>;
 
   getRadarSnapshot: () => Promise<RadarSnapshot>;
+  getQuotaSnapshot: () => Promise<QuotaSnapshot>;
+  refreshQuotaSnapshot: () => Promise<QuotaSnapshot>;
   dismissRadarRun: (runId: string) => Promise<RadarSnapshot>;
   dismissCompletedRuns: () => Promise<RadarSnapshot>;
   setFocusMode: (patch: Partial<FocusModeState>) => Promise<RadarSnapshot>;
@@ -134,6 +137,7 @@ export interface WorkbenchApi {
   notifySimple: (title: string, body: string) => Promise<void>;
 
   onRadarUpdated: (cb: (snapshot: RadarSnapshot) => void) => () => void;
+  onQuotaUpdated: (cb: (snapshot: QuotaSnapshot) => void) => () => void;
   onAgyStream: (cb: (event: AgyStreamEvent) => void) => () => void;
   onDiyWidgetsReloaded: (cb: (widgets: LoadedDiyWidget[]) => void) => () => void;
   onHudDataUpdated: (
@@ -189,6 +193,8 @@ const api: WorkbenchApi = {
     ipcRenderer.invoke('snapshots:run-cmd', snapshotId, commandIndex),
 
   getRadarSnapshot: () => ipcRenderer.invoke('radar:get'),
+  getQuotaSnapshot: () => ipcRenderer.invoke('quota:get'),
+  refreshQuotaSnapshot: () => ipcRenderer.invoke('quota:refresh'),
   dismissRadarRun: (runId) => ipcRenderer.invoke('radar:dismiss', runId),
   dismissCompletedRuns: () => ipcRenderer.invoke('radar:dismiss-completed'),
   setFocusMode: (patch) => ipcRenderer.invoke('radar:set-focus', patch),
@@ -215,6 +221,7 @@ const api: WorkbenchApi = {
   notifySimple: (title, body) => ipcRenderer.invoke('notify:simple', title, body),
 
   onRadarUpdated: (cb) => subscribe('push:radar-updated', cb),
+  onQuotaUpdated: (cb) => subscribe('push:quota-updated', cb),
   onAgyStream: (cb) => subscribe('push:agy-stream', cb),
   onDiyWidgetsReloaded: (cb) => subscribe('push:diy-widgets-reloaded', cb),
   onHudDataUpdated: (cb) => subscribe('push:hud-data-updated', cb),

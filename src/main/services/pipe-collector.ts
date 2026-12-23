@@ -1,10 +1,12 @@
 import net from 'node:net';
 import os from 'node:os';
-import type { IncomingRadarEvent } from '../../shared/types';
+import type { ClientSurface, IncomingRadarEvent } from '../../shared/types';
 
 const MAX_BUFFER_BYTES = 65_536;
 const MAX_CONCURRENT_SOCKETS = 32;
 const SOCKET_IDLE_TIMEOUT_MS = 5000;
+
+const ALLOWED_SURFACES = new Set<ClientSurface>(['desktop', 'cli', 'ide', 'managed']);
 
 const ALLOWED_EVENT_TYPES = new Set<IncomingRadarEvent['eventType']>([
   'session_start',
@@ -125,9 +127,34 @@ export class RadarPipeCollector {
       this.lastEventAt = now;
 
       // External pipe events are always tagged source: 'hook' with validated bounds
+      const surface =
+        typeof parsed.clientSurface === 'string' &&
+        ALLOWED_SURFACES.has(parsed.clientSurface as ClientSurface)
+          ? (parsed.clientSurface as ClientSurface)
+          : undefined;
+      const contextRemaining =
+        typeof parsed.contextRemainingPercent === 'number' &&
+        Number.isFinite(parsed.contextRemainingPercent)
+          ? Math.max(0, Math.min(100, Math.round(parsed.contextRemainingPercent)))
+          : undefined;
+
       this.onEvent({
         agent: parsed.agent,
         source: 'hook',
+        clientSurface: surface,
+        model:
+          typeof parsed.model === 'string' && parsed.model.trim()
+            ? parsed.model.trim().slice(0, 80)
+            : undefined,
+        modelLabel:
+          typeof parsed.modelLabel === 'string' && parsed.modelLabel.trim()
+            ? parsed.modelLabel.trim().slice(0, 80)
+            : undefined,
+        reasoningEffort:
+          typeof parsed.reasoningEffort === 'string' && parsed.reasoningEffort.trim()
+            ? parsed.reasoningEffort.trim().toLowerCase().slice(0, 32)
+            : undefined,
+        contextRemainingPercent: contextRemaining,
         eventType: parsed.eventType,
         conversationId: parsed.conversationId.trim(),
         turnId:

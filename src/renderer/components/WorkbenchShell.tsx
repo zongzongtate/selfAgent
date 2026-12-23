@@ -50,12 +50,14 @@ export const WorkbenchShell: React.FC = () => {
     sshHosts,
     snippets,
     radar,
+    quota,
     diyWidgets,
     toastMessage,
     bootstrap,
     refreshProcesses,
     setActiveNavTab,
     setRadar,
+    setQuota,
     pushAgyStreamEvent,
     setDiyWidgets,
     updateSettings,
@@ -76,14 +78,16 @@ export const WorkbenchShell: React.FC = () => {
   useEffect(() => {
     void bootstrap();
     const unsubRadar = window.workbench.onRadarUpdated(setRadar);
+    const unsubQuota = window.workbench.onQuotaUpdated(setQuota);
     const unsubAgy = window.workbench.onAgyStream(pushAgyStreamEvent);
     const unsubDiy = window.workbench.onDiyWidgetsReloaded(setDiyWidgets);
     return () => {
       unsubRadar();
+      unsubQuota();
       unsubAgy();
       unsubDiy();
     };
-  }, [bootstrap, setRadar, pushAgyStreamEvent, setDiyWidgets]);
+  }, [bootstrap, setRadar, setQuota, pushAgyStreamEvent, setDiyWidgets]);
 
   useEffect(() => {
     if (!ready || watchedProcesses.length === 0) return;
@@ -241,7 +245,7 @@ export const WorkbenchShell: React.FC = () => {
             SelfTool 个人工作台
           </span>
 
-          {/* Live AI status pill */}
+          {/* Live AI status + quota pill */}
           <button
             onClick={() => {
               if (uiMode === 'simple') setActiveNavTab('radar');
@@ -256,6 +260,23 @@ export const WorkbenchShell: React.FC = () => {
             </span>
             <span className="text-[var(--border-strong)]">|</span>
             <span className="text-[var(--accent)]">刚完成 {radar.counts.completedUnseen}</span>
+            {quota && quota.agy.buckets.length > 0 && (() => {
+              const minPct = Math.min(...quota.agy.buckets.map((b) => Math.round(b.remainingPercent)));
+              const fill =
+                minPct < 20 ? 'bg-[var(--danger)]' : minPct < 50 ? 'bg-[var(--warn)]' : 'bg-[var(--ok)]';
+              return (
+                <>
+                  <span className="text-[var(--border-strong)]">|</span>
+                  <span className="flex items-center gap-1.5" title="点击查看 AGY / Codex 额度进度条">
+                    <span className="text-[var(--text-secondary)]">AGY余量</span>
+                    <span className="w-12 h-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] overflow-hidden inline-block">
+                      <span className={`block h-full rounded-full ${fill}`} style={{ width: `${minPct}%` }} />
+                    </span>
+                    <span className="text-[var(--text-primary)]">{minPct}%</span>
+                  </span>
+                </>
+              );
+            })()}
           </button>
         </div>
 
