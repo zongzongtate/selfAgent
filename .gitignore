@@ -3,5 +3,7 @@ dist-electron/
 dist-renderer/
 release/
 userdata/
+src-tauri/target/
+SelfTool.exe
 *.log
 .DS_Store

@@ -17,8 +17,11 @@ $sc.TargetPath = "wscript.exe"
 $sc.Arguments = "`"$vbsPath`""
 $sc.WorkingDirectory = $RootDir
 $sc.Description = "SelfTool — Personal DIY Desktop Workbench"
+$tauriExe = Join-Path $RootDir "SelfTool.exe"
 $electronExe = Join-Path $RootDir "node_modules\electron\dist\electron.exe"
-if (Test-Path $electronExe) {
+if (Test-Path $tauriExe) {
+  $sc.IconLocation = "$tauriExe,0"
+} elseif (Test-Path $electronExe) {
   $sc.IconLocation = "$electronExe,0"
 }
 $sc.Save()

@@ -15,9 +15,12 @@
     "start": "npm run build && electron .",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
-    "dist:win": "npm run build && electron-builder --win portable"
+    "dist:win": "npm run build && electron-builder --win portable",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build --no-bundle"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "chokidar": "^4.0.3",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
@@ -27,6 +30,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.14",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^22.13.0",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",

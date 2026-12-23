@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type { GridLayoutItem } from '../../shared/types';
+import { startNativeWindowDrag } from '../bridge';
 import { type SimpleNavTab, useWorkbenchStore } from '../store/workbenchStore';
 import { AgyMiniWidget } from '../widgets/AgyMiniWidget';
 import { AiRadarWidget } from '../widgets/AiRadarWidget';
@@ -253,7 +254,14 @@ export const WorkbenchShell: React.FC = () => {
   return (
     <div className="h-full w-full flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
       {/* Crisp High-Contrast Top Titlebar */}
-      <header className="drag-region h-14 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0 select-none">
+      <header
+        onMouseDown={(e) => {
+          if (e.button === 0 && !(e.target as HTMLElement).closest('.no-drag,button,input,select')) {
+            startNativeWindowDrag();
+          }
+        }}
+        className="drag-region h-14 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 shrink-0 select-none"
+      >
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-8 h-8 rounded-xl bg-[var(--accent)] text-[var(--accent-ink)] flex items-center justify-center font-black text-base shadow-sm shrink-0">
             S

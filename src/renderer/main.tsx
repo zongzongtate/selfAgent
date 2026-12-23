@@ -1,6 +1,9 @@
 import React, { Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
+import { ensureWorkbenchBridge } from './bridge';
 import './index.css';
+
+ensureWorkbenchBridge();
 
 // Route-level code splitting: HUD & CommandBar only load their own lightweight chunks
 // instead of parsing react-grid-layout and all main-workbench widgets (~90% smaller HUD JS!)

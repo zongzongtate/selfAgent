@@ -29,6 +29,7 @@ import {
 } from '../../shared/model-meta';
 import { formatResetCountdown, getQuotaTone } from '../../shared/quota-parser';
 import { extractTemplateVars } from '../../shared/templates';
+import { startNativeWindowDrag } from '../bridge';
 import type {
   ClipboardSnippet,
   QuotaSnapshot,
@@ -338,9 +339,12 @@ export const EdgeHud: React.FC = () => {
         <div className="h-full rounded-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col overflow-hidden text-sm text-[var(--text-primary)]">
           {/* Draggable top grip */}
           <div
-            onMouseDown={() => {
-              draggingRef.current = true;
-              clearLeaveTimer();
+            onMouseDown={(e) => {
+              if (e.button === 0) {
+                draggingRef.current = true;
+                clearLeaveTimer();
+                startNativeWindowDrag();
+              }
             }}
             title="按住这里可自由拖动悬浮窗"
             className="drag-region h-[32px] shrink-0 px-2.5 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex items-center justify-between cursor-move"
@@ -443,8 +447,11 @@ export const EdgeHud: React.FC = () => {
       <div className="w-full h-full rounded-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] flex flex-col overflow-hidden text-sm text-[var(--text-primary)]">
         {/* Draggable Top Header */}
         <div
-          onMouseDown={() => {
-            draggingRef.current = true;
+          onMouseDown={(e) => {
+            if (e.button === 0 && !(e.target as HTMLElement).closest('.no-drag')) {
+              draggingRef.current = true;
+              startNativeWindowDrag();
+            }
           }}
           className="drag-region px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between cursor-move shrink-0"
         >

@@ -69,11 +69,11 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-.drag-region {
+html:not([data-runtime="tauri"]) .drag-region {
   -webkit-app-region: drag;
 }
 
-.no-drag {
+html:not([data-runtime="tauri"]) .no-drag {
   -webkit-app-region: no-drag;
 }
 
