@@ -27,13 +27,80 @@ export const SettingsModal: React.FC = () => {
     uninstallHooks,
     refreshHookStatus,
     refreshCliStatus,
+    refreshQuota,
     showToast,
   } = useWorkbenchStore();
 
   const [smokeLog, setSmokeLog] = useState<string>('');
   const [testing, setTesting] = useState(false);
+  const [sub2BaseUrl, setSub2BaseUrl] = useState<string>('');
+  const [sub2KeyInput, setSub2KeyInput] = useState<string>('');
+  const [sub2TestMsg, setSub2TestMsg] = useState<string>('');
+  const [sub2Busy, setSub2Busy] = useState(false);
 
   if (!settingsModalOpen || !settings) return null;
+
+  const currentSub2Url = sub2BaseUrl || settings.sub2api?.baseUrl || '';
+
+  const handleSaveSub2Api = async () => {
+    setSub2Busy(true);
+    try {
+      await updateSettings({
+        sub2api: {
+          enabled: true,
+          baseUrl: currentSub2Url.trim(),
+          hasApiKey: settings.sub2api?.hasApiKey,
+        },
+      });
+      if (sub2KeyInput.trim()) {
+        const res = await window.workbench.saveSub2ApiKey(sub2KeyInput.trim(), currentSub2Url.trim());
+        setSub2KeyInput('');
+        await updateSettings({
+          sub2api: {
+            enabled: true,
+            baseUrl: currentSub2Url.trim(),
+            hasApiKey: res.ok,
+          },
+        });
+        showToast(res.persisted ? 'Sub2API Key 已 DPAPI 加密保存并刷新周额度' : 'Sub2API Key 已保存（内存态）');
+      } else {
+        showToast('Sub2API 地址已保存');
+      }
+      await refreshQuota(true);
+    } finally {
+      setSub2Busy(false);
+    }
+  };
+
+  const handleTestSub2Api = async () => {
+    setSub2Busy(true);
+    setSub2TestMsg('');
+    try {
+      const res = await window.workbench.testSub2ApiQuota(currentSub2Url.trim(), sub2KeyInput.trim() || undefined);
+      setSub2TestMsg(res.message);
+    } finally {
+      setSub2Busy(false);
+    }
+  };
+
+  const handleClearSub2ApiKey = async () => {
+    setSub2Busy(true);
+    try {
+      await window.workbench.deleteSub2ApiKey();
+      await updateSettings({
+        sub2api: {
+          enabled: true,
+          baseUrl: currentSub2Url.trim(),
+          hasApiKey: false,
+        },
+      });
+      setSub2TestMsg('');
+      await refreshQuota(true);
+      showToast('已清除保存的 Sub2API Key');
+    } finally {
+      setSub2Busy(false);
+    }
+  };
 
   const runP0Smoke = async () => {
     setTesting(true);
@@ -192,6 +259,71 @@ export const SettingsModal: React.FC = () => {
                   className="input-field min-w-0 rounded-lg text-sm w-full font-mono-num px-2.5 py-1.5"
                 />
               </div>
+            </div>
+
+            {/* Sub2API Weekly Quota Config */}
+            <div className="surface-card rounded-lg p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">Codex / Sub2API 周额度接口（GET /v1/usage）</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                    settings.sub2api?.hasApiKey ? 'pill-emerald' : 'pill-neutral'
+                  }`}
+                >
+                  {settings.sub2api?.hasApiKey ? 'API Key 已加密保存' : '未配置 API Key'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <input
+                  aria-label="Sub2API 网关地址"
+                  placeholder="https://sub2api.huikaoedu.com"
+                  value={currentSub2Url}
+                  onChange={(e) => setSub2BaseUrl(e.target.value)}
+                  className="input-field min-w-0 rounded-lg text-sm font-mono-num px-2.5 py-1.5"
+                />
+                <input
+                  type="password"
+                  aria-label="Sub2API API Key"
+                  placeholder={
+                    settings.sub2api?.hasApiKey
+                      ? '已加密保存（输入新 sk-... 可覆盖）'
+                      : '粘贴 Sub2API Key (sk-...)'
+                  }
+                  value={sub2KeyInput}
+                  onChange={(e) => setSub2KeyInput(e.target.value)}
+                  className="input-field min-w-0 rounded-lg text-sm font-mono-num px-2.5 py-1.5"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  disabled={sub2Busy}
+                  onClick={() => void handleSaveSub2Api()}
+                  className="px-3 py-1.5 rounded-lg btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  保存并拉取周额度
+                </button>
+                <button
+                  disabled={sub2Busy}
+                  onClick={() => void handleTestSub2Api()}
+                  className="px-3 py-1.5 rounded-lg btn-secondary text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  测试 /v1/usage
+                </button>
+                {settings.sub2api?.hasApiKey && (
+                  <button
+                    disabled={sub2Busy}
+                    onClick={() => void handleClearSub2ApiKey()}
+                    className="px-2.5 py-1.5 rounded-lg pill-red text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    清除 Key
+                  </button>
+                )}
+              </div>
+              {sub2TestMsg && (
+                <div className="text-xs font-mono-num text-[var(--text-secondary)] bg-[var(--bg-canvas)] rounded-lg px-2.5 py-1.5">
+                  {sub2TestMsg}
+                </div>
+              )}
             </div>
           </section>
 

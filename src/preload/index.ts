@@ -43,6 +43,7 @@ export interface WorkbenchApi {
   saveLayout: (name: string, items: GridLayoutItem[]) => Promise<Record<string, GridLayoutItem[]>>;
 
   saveTasks: (tasks: TaskItem[]) => Promise<TaskItem[]>;
+  toggleTaskStatus: (taskId: string) => Promise<TaskItem[]>;
   saveWatchedProcesses: (rules: WatchedProcessRule[]) => Promise<WatchedProcessRule[]>;
 
   listProcesses: () => Promise<ProcessInfo[]>;
@@ -91,6 +92,15 @@ export interface WorkbenchApi {
   getRadarSnapshot: () => Promise<RadarSnapshot>;
   getQuotaSnapshot: () => Promise<QuotaSnapshot>;
   refreshQuotaSnapshot: () => Promise<QuotaSnapshot>;
+  saveSub2ApiKey: (
+    apiKey: string,
+    baseUrl?: string
+  ) => Promise<{ ok: boolean; persisted: boolean }>;
+  deleteSub2ApiKey: () => Promise<{ ok: boolean }>;
+  testSub2ApiQuota: (
+    baseUrl: string,
+    apiKeyInput?: string
+  ) => Promise<{ ok: boolean; message: string }>;
   dismissRadarRun: (runId: string) => Promise<RadarSnapshot>;
   dismissCompletedRuns: () => Promise<RadarSnapshot>;
   setFocusMode: (patch: Partial<FocusModeState>) => Promise<RadarSnapshot>;
@@ -141,8 +151,13 @@ export interface WorkbenchApi {
   onAgyStream: (cb: (event: AgyStreamEvent) => void) => () => void;
   onDiyWidgetsReloaded: (cb: (widgets: LoadedDiyWidget[]) => void) => () => void;
   onHudDataUpdated: (
-    cb: (data: { sshHosts: SshHostProfile[]; snippets: ClipboardSnippet[] }) => void
+    cb: (data: {
+      sshHosts: SshHostProfile[];
+      snippets: ClipboardSnippet[];
+      tasks?: TaskItem[];
+    }) => void
   ) => () => void;
+  onTasksUpdated: (cb: (tasks: TaskItem[]) => void) => () => void;
   onThemeUpdated: (
     cb: (data: { theme: ThemeTokens; fontScale: 'normal' | 'large' }) => void
   ) => () => void;
@@ -166,6 +181,7 @@ const api: WorkbenchApi = {
   saveLayout: (name, items) => ipcRenderer.invoke('layout:save', name, items),
 
   saveTasks: (tasks) => ipcRenderer.invoke('tasks:save', tasks),
+  toggleTaskStatus: (taskId) => ipcRenderer.invoke('tasks:toggle-status', taskId),
   saveWatchedProcesses: (rules) => ipcRenderer.invoke('watchlist:save', rules),
 
   listProcesses: () => ipcRenderer.invoke('processes:list'),
@@ -195,6 +211,11 @@ const api: WorkbenchApi = {
   getRadarSnapshot: () => ipcRenderer.invoke('radar:get'),
   getQuotaSnapshot: () => ipcRenderer.invoke('quota:get'),
   refreshQuotaSnapshot: () => ipcRenderer.invoke('quota:refresh'),
+  saveSub2ApiKey: (apiKey, baseUrl) =>
+    ipcRenderer.invoke('quota:save-sub2api-key', apiKey, baseUrl),
+  deleteSub2ApiKey: () => ipcRenderer.invoke('quota:delete-sub2api-key'),
+  testSub2ApiQuota: (baseUrl, apiKeyInput) =>
+    ipcRenderer.invoke('quota:test-sub2api', baseUrl, apiKeyInput),
   dismissRadarRun: (runId) => ipcRenderer.invoke('radar:dismiss', runId),
   dismissCompletedRuns: () => ipcRenderer.invoke('radar:dismiss-completed'),
   setFocusMode: (patch) => ipcRenderer.invoke('radar:set-focus', patch),
@@ -225,6 +246,7 @@ const api: WorkbenchApi = {
   onAgyStream: (cb) => subscribe('push:agy-stream', cb),
   onDiyWidgetsReloaded: (cb) => subscribe('push:diy-widgets-reloaded', cb),
   onHudDataUpdated: (cb) => subscribe('push:hud-data-updated', cb),
+  onTasksUpdated: (cb) => subscribe('push:tasks-updated', cb),
   onThemeUpdated: (cb) => subscribe('push:theme-updated', cb),
 };
 

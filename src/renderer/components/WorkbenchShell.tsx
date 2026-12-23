@@ -58,6 +58,7 @@ export const WorkbenchShell: React.FC = () => {
     setActiveNavTab,
     setRadar,
     setQuota,
+    setTasks,
     pushAgyStreamEvent,
     setDiyWidgets,
     updateSettings,
@@ -79,15 +80,17 @@ export const WorkbenchShell: React.FC = () => {
     void bootstrap();
     const unsubRadar = window.workbench.onRadarUpdated(setRadar);
     const unsubQuota = window.workbench.onQuotaUpdated(setQuota);
+    const unsubTasks = window.workbench.onTasksUpdated(setTasks);
     const unsubAgy = window.workbench.onAgyStream(pushAgyStreamEvent);
     const unsubDiy = window.workbench.onDiyWidgetsReloaded(setDiyWidgets);
     return () => {
       unsubRadar();
       unsubQuota();
+      unsubTasks();
       unsubAgy();
       unsubDiy();
     };
-  }, [bootstrap, setRadar, setQuota, pushAgyStreamEvent, setDiyWidgets]);
+  }, [bootstrap, setRadar, setQuota, setTasks, pushAgyStreamEvent, setDiyWidgets]);
 
   useEffect(() => {
     if (!ready || watchedProcesses.length === 0) return;

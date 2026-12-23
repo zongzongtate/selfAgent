@@ -171,18 +171,25 @@ export interface CodexQuotaInput {
   now?: number;
 }
 
-function contextBucket(info: CodexQuotaInput['latestTokenInfo']): QuotaBucket | undefined {
-  const size = info?.model_context_window;
-  const usage = record(info?.last_token_usage);
-  const total = usage?.total_tokens;
-  const used = finite(total) && total >= 0 ? total : usage?.input_tokens;
-  if (!finite(size) || size <= 0 || !finite(used) || used < 0) return undefined;
-  const tokens = (n: number) => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
-  return {
-    id: 'codex-context', group: 'Codex', window: 'context', label: '上下文剩余',
-    remainingPercent: percent(((size - used) / size) * 100),
-    detail: `已用 ${tokens(used)} / ${tokens(size)} ctx`,
-  };
+function codexBucket(limits: CodexQuotaInput['latestRateLimits']): QuotaBucket | undefined {
+  if (!limits) return undefined;
+  let primary: QuotaBucket | undefined;
+  for (const key of ['secondary', ...Object.keys(limits).filter(key => key !== 'secondary')]) {
+    const limit = record(limits[key]);
+    if (!limit || !finite(limit.used_percent)) continue;
+    const minutes = limit.window_minutes;
+    const weekly = key === 'secondary' || limit.window === 'weekly' || (finite(minutes) && minutes >= 1440);
+    if (!weekly && key !== 'primary') continue;
+    const window = weekly ? 'weekly' : minutes == null || minutes === 300 ? '5h' : 'other';
+    const bucket: QuotaBucket = {
+      id: `codex-${key}`, group: 'Codex', window,
+      label: windowLabel(window, finite(minutes) ? `${minutes}分钟剩余` : '剩余额度'),
+      remainingPercent: percent(100 - limit.used_percent), resetAt: resetIso(limit.resets_at),
+    };
+    if (weekly) return bucket;
+    primary = bucket;
+  }
+  return primary;
 }
 
 export function parseCodexQuotaMetadata(input: CodexQuotaInput): AgentQuotaReport {
@@ -191,28 +198,102 @@ export function parseCodexQuotaMetadata(input: CodexQuotaInput): AgentQuotaRepor
     'codex', text(input.latestTurnContext?.model) ?? config.model,
     text(input.latestTurnContext?.effort) ?? config.reasoningEffort,
   );
-  const buckets: QuotaBucket[] = [];
-  for (const key of ['primary', 'secondary'] as const) {
-    const limit = record(input.latestRateLimits?.[key]);
-    if (!limit || !finite(limit.used_percent)) continue;
-    const minutes = limit.window_minutes ?? (key === 'primary' ? 300 : 10080);
-    const window = minutes === 300 ? '5h' : minutes === 10080 ? 'weekly' : 'other';
-    buckets.push({
-      id: `codex-${key}`, group: 'Codex', window,
-      label: windowLabel(window, finite(minutes) ? `${minutes}分钟剩余` : '剩余额度'),
-      remainingPercent: percent(100 - limit.used_percent), resetAt: resetIso(limit.resets_at),
-    });
-  }
-  const official = buckets.length > 0;
-  if (!official) {
-    const context = contextBucket(input.latestTokenInfo);
-    if (context) buckets.push(context);
-  }
+  const official = codexBucket(input.latestRateLimits);
   return {
-    agent: 'codex', updatedAt: input.now ?? Date.now(), buckets, available: buckets.length > 0,
-    source: official ? 'codex_rate_limits' : 'codex_context_fallback',
+    agent: 'codex', updatedAt: input.now ?? Date.now(), buckets: official ? [official] : [], available: !!official,
+    source: official ? 'codex_rate_limits' : 'unavailable',
     providerLabel: official ? 'OpenAI Codex 官方' : config.providerName || config.modelProvider || 'Codex',
     activeModel: active.model, activeModelLabel: active.modelLabel, activeReasoningEffort: active.reasoningEffort,
-    note: official ? undefined : '当前未收到官方 5 小时和周额度响应头。自定义中转可能不返回这些信息。上下文余量仅反映当前会话，收到官方额度后会自动切换。',
+    note: official ? undefined : '未获取到官方周额度。如使用 Sub2API（如 sub2api.huikaoedu.com），请在设置中配置 Sub2API API Key，通过 /v1/usage 查询周额度。',
+  };
+}
+
+const sub2ApiLabels = {
+  weekly: '周额度剩余', daily: '日额度剩余', monthly: '月额度剩余', total: '剩余额度',
+};
+
+function sub2ApiBucket(
+  group: string, period: keyof typeof sub2ApiLabels, raw: unknown,
+): QuotaBucket | undefined {
+  const data = record(raw);
+  if (!data) return undefined;
+  const limit = data.limit ?? data.total_quota;
+  const used = data.used ?? data.used_quota;
+  const remaining = finite(data.remaining) ? data.remaining
+    : finite(limit) && finite(used) ? limit - used : undefined;
+  let remainingPercent: number;
+  let detail: string | undefined;
+  if (finite(limit) && limit > 0 && finite(remaining)) {
+    remainingPercent = percent(remaining / limit * 100);
+    detail = `剩余 $${remaining.toFixed(2)} / $${limit.toFixed(2)}`;
+  } else if (period === 'weekly' && finite(data.used_percent) && (limit == null || (finite(limit) && limit > 0))) {
+    remainingPercent = percent(100 - data.used_percent);
+  } else {
+    return undefined;
+  }
+  return {
+    id: `sub2api-${period}`, group, label: sub2ApiLabels[period],
+    window: period === 'weekly' || period === 'daily' ? period : 'other',
+    remainingPercent, resetAt: resetIso(data.reset_at ?? data.resets_at), detail,
+  };
+}
+
+function sub2ApiQuota(data: Record<string, unknown>, group: string): QuotaBucket | undefined {
+  const subscription = record(data.subscription);
+  const quota = record(data.quota);
+  const periodBucket = (period: 'weekly' | 'daily' | 'monthly') => {
+    for (const source of [subscription, data]) {
+      if (!source) continue;
+      const bucket = sub2ApiBucket(group, period, source[period]) ?? sub2ApiBucket(group, period, {
+        limit: source[`${period}_limit`] ?? source[`${period}_limit_usd`],
+        used: source[`${period}_used`] ?? source[`${period}_usage_usd`],
+        remaining: source[`${period}_remaining`],
+        reset_at: source[`${period}_reset_at`],
+      });
+      if (bucket) return bucket;
+    }
+  };
+  const weekly = periodBucket('weekly');
+  if (weekly) return weekly;
+  for (const limits of [quota, quota?.rate_limits, data.rate_limits]) {
+    if (Array.isArray(limits)) {
+      for (const entry of limits) {
+        const window = record(entry)?.window;
+        if (window !== '7d' && window !== 'weekly') continue;
+        const bucket = sub2ApiBucket(group, 'weekly', entry);
+        if (bucket) return bucket;
+      }
+    } else {
+      const windows = record(limits);
+      const bucket = sub2ApiBucket(group, 'weekly', windows?.weekly)
+        ?? sub2ApiBucket(group, 'weekly', windows?.['7d']);
+      if (bucket) return bucket;
+    }
+  }
+  return periodBucket('daily') ?? periodBucket('monthly')
+    ?? sub2ApiBucket(group, 'total', quota)
+    ?? sub2ApiBucket(group, 'total', {
+      limit: data.limit ?? data.total_quota, used: data.used ?? data.used_quota,
+      remaining: data.remaining ?? data.balance, reset_at: data.reset_at ?? data.resets_at,
+    });
+}
+
+export function parseSub2ApiUsageJson(rawJson: unknown, meta?: {
+  providerLabel?: string; activeModel?: string; activeReasoningEffort?: string; now?: number;
+}): AgentQuotaReport {
+  const data = record(rawJson) ?? {};
+  const subscription = record(data.subscription);
+  const providerLabel = text(subscription?.plan_name) ?? text(subscription?.group_name)
+    ?? text(subscription?.plan) ?? text(subscription?.group) ?? text(data.plan_name) ?? text(data.group_name)
+    ?? text(data.plan) ?? text(data.group) ?? text(meta?.providerLabel) ?? 'Sub2API';
+  const active = parseModelAndEffort('codex', meta?.activeModel, meta?.activeReasoningEffort);
+  const bucket = sub2ApiQuota(data, providerLabel);
+  return {
+    agent: 'codex', source: 'sub2api', providerLabel, updatedAt: meta?.now ?? Date.now(),
+    activeModel: active.model, activeModelLabel: active.modelLabel, activeReasoningEffort: active.reasoningEffort,
+    available: !!bucket, buckets: bucket ? [bucket] : [],
+    note: bucket ? undefined : finite(data.balance)
+      ? `当前 Sub2API 账号为余额计费模式（余额 $${data.balance.toFixed(2)}），未配置周额度上限。`
+      : '未获取到可用的 Sub2API 额度，请确认账号已配置周额度上限。',
   };
 }

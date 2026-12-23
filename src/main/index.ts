@@ -13,6 +13,7 @@ import type { IncomingRadarEvent, WorkbenchSettings } from '../shared/types';
 import { registerIpcHandlers, type WindowRole } from './ipc';
 import { AgyCliService } from './services/agy-cli-service';
 import { ClipboardService } from './services/clipboard-service';
+import { DesktopSessionWatcher } from './services/desktop-session-watcher';
 import { GitConflictService } from './services/git-conflict-service';
 import { HookManager } from './services/hook-manager';
 import { NotificationService } from './services/notification-service';
@@ -45,6 +46,7 @@ let pipeCollector: RadarPipeCollector;
 let hookManager: HookManager;
 let agyCli: AgyCliService;
 let quotaService: QuotaService;
+let desktopWatcher: DesktopSessionWatcher;
 let processService: ProcessMonitorService;
 let sshService: SshService;
 let sshCredentials: SshCredentialService;
@@ -147,8 +149,8 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
-const HUD_COLLAPSED = { width: 152, height: 148 };
-const HUD_EXPANDED = { width: 356, height: 428 };
+const HUD_COLLAPSED = { width: 176, height: 158 };
+const HUD_EXPANDED = { width: 396, height: 472 };
 let hudIsExpanded = false;
 let hudCollapsedAnchor: { x: number; y: number } | null = null;
 
@@ -231,11 +233,19 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
     height: HUD_COLLAPSED.height,
     x: clampedInit.x,
     y: clampedInit.y,
+    title: '',
     frame: false,
     transparent: true,
+    thickFrame: false,
+    roundedCorners: false,
+    backgroundColor: '#00000000',
+    autoHideMenuBar: true,
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
     movable: true,
     focusable: true,
     hasShadow: false,
@@ -250,6 +260,8 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
 
   const wcId = win.webContents.id;
   windowRoles.set(wcId, 'hud');
+  win.removeMenu();
+  win.setMenuBarVisibility(false);
   hardenWindowNavigation(win);
   win.setAlwaysOnTop(true, 'screen-saver');
   loadRoute(win, 'hud');
@@ -295,11 +307,20 @@ function createCommandWindow(): BrowserWindow {
     height: h,
     x: x + Math.round((width - w) / 2),
     y: y + 96,
+    title: '',
     frame: false,
     transparent: true,
+    thickFrame: false,
+    roundedCorners: false,
+    backgroundColor: '#00000000',
+    autoHideMenuBar: true,
     alwaysOnTop: true,
     skipTaskbar: true,
-    resizable: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    hasShadow: false,
     show: false,
     webPreferences: {
       preload: getPreloadPath(),
@@ -311,6 +332,8 @@ function createCommandWindow(): BrowserWindow {
 
   const wcId = win.webContents.id;
   windowRoles.set(wcId, 'command');
+  win.removeMenu();
+  win.setMenuBarVisibility(false);
   hardenWindowNavigation(win);
   loadRoute(win, 'command');
   win.on('closed', () => {
@@ -341,7 +364,14 @@ function broadcastHudQuickData(): void {
     hasSavedPassword: sshCredentials.hasPassword(h.id),
   }));
   const snippets = store.getSnippets();
-  hudWindow.webContents.send('push:hud-data-updated', { sshHosts, snippets });
+  const tasks = store.getTasks();
+  hudWindow.webContents.send('push:hud-data-updated', { sshHosts, snippets, tasks });
+}
+
+function broadcastTasks(): void {
+  const tasks = store.getTasks();
+  broadcastToAll('push:tasks-updated', tasks);
+  broadcastHudQuickData();
 }
 
 function updateTrayTooltip(): void {
@@ -592,7 +622,18 @@ if (!gotLock) {
       }
     );
 
-    quotaService = new QuotaService(() => agyCli.resolveAgyExecutable());
+    const SUB2API_VAULT_KEY = '__selftool_sub2api_api_key__';
+    quotaService = new QuotaService(
+      () => agyCli.resolveAgyExecutable(),
+      () => store.getSettings().sub2api,
+      {
+        getKey: () => sshCredentials.getPassword(SUB2API_VAULT_KEY),
+        hasKey: () => sshCredentials.hasPassword(SUB2API_VAULT_KEY),
+      }
+    );
+
+    desktopWatcher = new DesktopSessionWatcher(handleIncomingRadarEvent);
+    desktopWatcher.start(2500);
 
     widgetService = new WidgetService(store.widgetsDir, (widgets) => {
       broadcastToAll('push:diy-widgets-reloaded', widgets);
@@ -616,7 +657,8 @@ if (!gotLock) {
       getWindowRole: (id) => windowRoles.get(id),
       getMainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
       broadcastRadar,
-      broadcastQuota: () => broadcastQuota(false),
+      broadcastQuota: () => broadcastQuota(true),
+      broadcastTasks,
       broadcastHudQuickData,
       onSettingsUpdated: (updated) => {
         registerShortcuts(updated);
@@ -635,6 +677,7 @@ if (!gotLock) {
             hudWindow.hide();
           }
         }
+        void broadcastQuota(true);
       },
       handleWindowControl,
       handleIncomingRadarEvent,
@@ -685,6 +728,7 @@ if (!gotLock) {
       tray.destroy();
       tray = null;
     }
+    desktopWatcher?.stop();
     agyCli?.dispose();
     widgetService?.stopWatching();
     void pipeCollector?.stop();

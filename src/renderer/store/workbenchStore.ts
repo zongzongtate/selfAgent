@@ -118,6 +118,7 @@ interface WorkbenchStoreState {
   setActiveLayoutName: (name: string) => void;
 
   saveTasks: (tasks: TaskItem[]) => Promise<void>;
+  setTasks: (tasks: TaskItem[]) => void;
   saveWatchedProcesses: (rules: WatchedProcessRule[]) => Promise<void>;
   refreshProcesses: () => Promise<void>;
   saveSshHosts: (hosts: SshHostProfile[]) => Promise<void>;
@@ -282,6 +283,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set({ tasks });
     await window.workbench.saveTasks(tasks);
   },
+
+  setTasks: (tasks) => set({ tasks }),
 
   saveWatchedProcesses: async (rules) => {
     const saved = await window.workbench.saveWatchedProcesses(rules);

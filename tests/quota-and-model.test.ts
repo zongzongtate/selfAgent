@@ -5,6 +5,7 @@ import {
 } from '../src/shared/model-meta';
 import {
   formatResetCountdown, getQuotaTone, parseAgyUsageOutput, parseCodexConfigSummary, parseCodexQuotaMetadata,
+  parseSub2ApiUsageJson,
 } from '../src/shared/quota-parser';
 import { RadarEngine } from '../src/shared/radar-engine';
 import type { IncomingRadarEvent } from '../src/shared/types';
@@ -19,6 +20,7 @@ describe('model metadata', () => {
     ['gemini-4-carbon-high', 'Gemini Carbon', 'high'],
     ['gemini-helium-low', 'Gemini Helium', 'low'],
     ['gemini-4-hydrogen-high', 'Gemini Hydrogen', 'high'],
+    ['gemini-4-hydrogen-tiered-high', 'Gemini Hydrogen', 'high'],
     ['gemini-pro-orchestrator-neon', 'Orchestrator (Neon)', undefined],
     ['gemini-pro-orchestrator', 'Orchestrator (Carbon)', undefined],
     ['claude-opus-5-5-high', 'Claude Opus 5.5', 'high'],
@@ -191,7 +193,7 @@ describe('Codex quota metadata', () => {
     `)).toEqual({ modelProvider: 'my.relay', providerName: 'Relay #1' });
   });
 
-  it('uses official primary and secondary windows ahead of context, with turn overrides', () => {
+  it('selects only the official secondary window and applies turn overrides', () => {
     const report = parseCodexQuotaMetadata({
       configToml, latestTokenInfo, now, latestTurnContext: { model: 'gpt-6.3-astra', effort: 'X-High' },
       latestRateLimits: {
@@ -203,8 +205,7 @@ describe('Codex quota metadata', () => {
       agent: 'codex', source: 'codex_rate_limits', available: true, providerLabel: 'OpenAI Codex 官方',
       updatedAt: now, activeModel: 'gpt-6.3-astra', activeModelLabel: 'GPT-6.3 Astra', activeReasoningEffort: 'xhigh',
       buckets: [
-        { window: '5h', label: '5小时剩余', remainingPercent: 64, resetAt: '2026-12-23T01:00:00.000Z' },
-        { window: 'weekly', label: '周额度剩余', remainingPercent: 90, resetAt: '2026-12-24T00:00:00.000Z' },
+        { id: 'codex-secondary', window: 'weekly', label: '周额度剩余', remainingPercent: 90, resetAt: '2026-12-24T00:00:00.000Z' },
       ],
     });
     expect(report.note).toBeUndefined();
@@ -221,39 +222,167 @@ describe('Codex quota metadata', () => {
     }
   });
 
-  it('reports only last-turn context for sub2api and switches when official data arrives', () => {
-    const input = { configToml, latestTokenInfo, latestRateLimits: { primary: null, secondary: null }, now };
-    const fallback = parseCodexQuotaMetadata(input);
-    expect(fallback).toMatchObject({
-      agent: 'codex', available: true, source: 'codex_context_fallback', providerLabel: 'sub2api.huikaoedu.com',
+  it('ignores token usage when official limits are missing and suggests Sub2API settings', () => {
+    const report = parseCodexQuotaMetadata({ configToml, latestTokenInfo, latestRateLimits: null, now });
+    expect(report).toMatchObject({
+      agent: 'codex', available: false, source: 'unavailable', providerLabel: 'sub2api.huikaoedu.com',
       updatedAt: now, activeModel: 'gpt-5.4-codex', activeModelLabel: 'GPT-5.4 Codex', activeReasoningEffort: 'high',
-      buckets: [{ window: 'context', remainingPercent: 38, detail: '已用 159k / 258k ctx' }],
+      buckets: [],
     });
-    expect(fallback.note).toMatch(/5 小时.*周额度.*自动切换/);
-    expect(JSON.stringify(fallback)).not.toContain('private');
-    expect(parseCodexQuotaMetadata({
-      ...input, latestRateLimits: { primary: { used_percent: 0, window_minutes: 300 } },
-    }).buckets).toMatchObject([{ window: '5h', remainingPercent: 100 }]);
+    expect(report.note).toMatch(/设置.*Sub2API API Key.*\/v1\/usage.*周额度/);
+    expect(JSON.stringify(report)).not.toMatch(/private|上下文|159k/);
   });
 
-  it('accepts input tokens, preserves zero, and falls back to config per field', () => {
+  it('falls back to primary and reads missing effort from config', () => {
     const report = parseCodexQuotaMetadata({
-      configToml, latestTurnContext: { model: 'o3' },
-      latestTokenInfo: { model_context_window: 1000, last_token_usage: { input_tokens: 1500 } },
+      configToml, latestTurnContext: { model: 'o3' }, latestTokenInfo,
+      latestRateLimits: { primary: { used_percent: 0, window_minutes: 300 }, secondary: null },
     });
-    expect(report).toMatchObject({ activeModel: 'o3', activeReasoningEffort: 'high', buckets: [{ remainingPercent: 0 }] });
-    expect(parseCodexQuotaMetadata({
-      latestTokenInfo: { model_context_window: 1000, last_token_usage: { total_tokens: 0, input_tokens: 500 } },
-    }).buckets[0].remainingPercent).toBe(100);
+    expect(report).toMatchObject({
+      activeModel: 'o3', activeReasoningEffort: 'high', buckets: [{ window: '5h', remainingPercent: 100 }],
+    });
   });
 
-  it('does not invent remaining quota for missing or invalid usage', () => {
-    for (const info of [null, {}, { model_context_window: 0, last_token_usage: { total_tokens: 1 } },
-      { model_context_window: 100, last_token_usage: { total_tokens: -1 } }]) {
-      const report = parseCodexQuotaMetadata({ latestRateLimits: { primary: { used_percent: null } }, latestTokenInfo: info });
-      expect(report).toMatchObject({ available: false, providerLabel: 'Codex', source: 'codex_context_fallback', buckets: [] });
+  it('prefers explicitly weekly or long windows over a short primary window', () => {
+    for (const window of [{ window: 'weekly' }, { window_minutes: 1440 }]) {
+      const latestRateLimits = { primary: { used_percent: 50 }, custom: { ...window, used_percent: 15 } };
+      expect(parseCodexQuotaMetadata({ latestRateLimits }).buckets)
+        .toMatchObject([{ window: 'weekly', remainingPercent: 85 }]);
     }
+  });
+
+  it('does not invent quota for invalid official usage', () => {
+    const latestRateLimits = { primary: { used_percent: null }, secondary: null };
+    expect(parseCodexQuotaMetadata({ latestRateLimits, latestTokenInfo }))
+      .toMatchObject({ available: false, providerLabel: 'Codex', source: 'unavailable', buckets: [] });
     expect(parseCodexQuotaMetadata({ configToml: 'model_provider = "relay"' }).providerLabel).toBe('relay');
+  });
+});
+
+describe('Sub2API usage', () => {
+  it('prefers subscription weekly remaining over usage, daily limits and total quota', () => {
+    const report = parseSub2ApiUsageJson({
+      subscription: {
+        group_name: 'Pro', weekly: { limit: 500, used: 150, remaining: 354.8, reset_at: reset },
+        daily: { limit: 100, used: 80 },
+      },
+      quota: { limit: 1000, remaining: 10 },
+    }, { providerLabel: 'Relay', activeModel: 'gpt-5.4-codex', activeReasoningEffort: 'X_HIGH', now });
+    expect(report).toMatchObject({
+      agent: 'codex', available: true, source: 'sub2api', providerLabel: 'Pro', updatedAt: now,
+      activeModel: 'gpt-5.4-codex', activeModelLabel: 'GPT-5.4 Codex', activeReasoningEffort: 'xhigh',
+      buckets: [{
+        id: 'sub2api-weekly', group: 'Pro', label: '周额度剩余', window: 'weekly',
+        remainingPercent: 71, resetAt: reset, detail: '剩余 $354.80 / $500.00',
+      }],
+    });
+  });
+
+  it('falls back to daily then monthly when earlier subscription limits are disabled', () => {
+    const monthly = { limit: 100, used: 25 };
+    const subscription = { weekly: { limit: 0, remaining: 0 }, daily: { limit: 10, used: 10 }, monthly };
+    expect(parseSub2ApiUsageJson({ subscription }).buckets)
+      .toMatchObject([{ window: 'daily', label: '日额度剩余', remainingPercent: 0 }]);
+    expect(parseSub2ApiUsageJson({ subscription: { monthly } }).buckets)
+      .toMatchObject([{ window: 'other', label: '月额度剩余', remainingPercent: 75 }]);
+  });
+
+  it.each([
+    { quota: { '7d': { limit: 50, used: 20 }, limit: 100, remaining: 0 } },
+    { quota: { weekly: { limit: 50, remaining: 30 } } },
+    { quota: { rate_limits: { weekly: { used_percent: 40 } } } },
+    { quota: { weekly: { limit: 50, used_percent: 40 } } },
+    { quota: { rate_limits: { '7d': { limit: 50, remaining: 30 } } } },
+    { rate_limits: { '7d': { used_percent: 40 } } },
+    { rate_limits: [{ window: '5h', used: 0, limit: 10 }, { window: '7d', used: 20, limit: 50 }] },
+    { subscription: { weekly_limit_usd: 50, weekly_usage_usd: 20 } },
+    { weekly_limit: 50, weekly_used: 20 },
+    { weekly_limit: 50, weekly_remaining: 30 },
+  ])('recognizes weekly quota form %#', data => {
+    expect(parseSub2ApiUsageJson(data, { providerLabel: 'Relay' })).toMatchObject({
+      available: true, providerLabel: 'Relay', buckets: [{ window: 'weekly', remainingPercent: 60 }],
+    });
+  });
+
+  it.each([
+    { quota: { remaining: 4, limit: 10 } },
+    { quota: { total_quota: 10, used_quota: 6 } },
+    { limit: 10, balance: 4 },
+    { limit: 10, remaining: 4 },
+  ])('reports total quota form %# when no weekly limit is available', data => {
+    expect(parseSub2ApiUsageJson(data)).toMatchObject({
+      available: true, providerLabel: 'Sub2API', buckets: [{ window: 'other', label: '剩余额度', remainingPercent: 40 }],
+    });
+  });
+
+  it('explains a balance-only wallet without inventing a percentage', () => {
+    const report = parseSub2ApiUsageJson({ balance: 12.5 });
+    expect(report).toMatchObject({ available: false, source: 'sub2api', buckets: [] });
+    expect(report.note).toContain('余额 $12.50');
+    expect(report.note).toContain('未配置周额度上限');
+  });
+
+  it('rejects malformed responses without exposing their contents', () => {
+    for (const input of [null, [], '{broken private', { error: 'private', token: 'private' },
+      { subscription: { weekly: { limit: 10, used: NaN } } }, { quota: { weekly: { used_percent: Infinity } } }]) {
+      const report = parseSub2ApiUsageJson(input);
+      expect(report).toMatchObject({ available: false, source: 'sub2api', buckets: [], note: expect.any(String) });
+      expect(JSON.stringify(report)).not.toContain('private');
+    }
+  });
+});
+
+describe('RadarEngine watcher priority', () => {
+  const watcher = {
+    agent: 'codex', conversationId: 'desktop', source: 'watcher', eventType: 'turn_start',
+    timestamp: now, turnId: 'one', clientSurface: 'desktop', model: 'gpt-5.4-codex', reasoningEffort: 'MED',
+  } as const;
+
+  it('promotes a heuristic run to watcher and completes it exactly once', () => {
+    const engine = new RadarEngine();
+    engine.ingest({ ...watcher, source: 'heuristic' });
+    const { run } = engine.ingest(watcher);
+    expect(run).toMatchObject({ source: 'watcher', confidence: 'high', status: 'running' });
+    expect(engine.ingest({ ...watcher, source: 'heuristic', eventType: 'heartbeat' }).run).toEqual(run);
+    const complete = { ...watcher, eventType: 'turn_complete', timestamp: now + 1 } as const;
+    expect(engine.ingest(complete)).toMatchObject({
+      run: { source: 'watcher', status: 'completed_unseen', completedAt: now + 1 },
+      notifications: [{ kind: 'completed' }],
+    });
+    expect(engine.ingest(complete).notifications).toEqual([]);
+  });
+
+  it.each(['hook', 'managed'] as const)('only fills missing metadata on a running %s turn', source => {
+    const engine = new RadarEngine();
+    const { run } = engine.ingest({
+      agent: 'codex', conversationId: watcher.conversationId, source, eventType: 'turn_complete',
+      turnId: 'one', timestamp: now, toolName: 'edit', filePath: 'main.ts', fullyIdle: false,
+    });
+    const update = { ...watcher, timestamp: now + 2, cwd: 'D:/project', toolName: 'read', filePath: 'other.ts' };
+    const enriched = engine.ingest({ ...update, eventType: 'heartbeat' }).run;
+    expect(enriched).toEqual({
+      ...run, model: watcher.model, modelLabel: 'GPT-5.4 Codex', reasoningEffort: 'medium',
+      clientSurface: 'desktop', cwd: 'D:/project', project: 'project',
+    });
+    expect(engine.ingest({ ...update, model: 'o3', reasoningEffort: 'high', cwd: 'D:/other' }).run).toEqual(enriched);
+    expect(engine.ingest({ ...update, eventType: 'turn_complete' })).toEqual({ run: enriched, notifications: [] });
+    expect(engine.getSnapshot().runs).toEqual([enriched]);
+  });
+
+  it.each(['hook', 'managed'] as const)('protects %s attention and completion until a newer turn', source => {
+    const engine = new RadarEngine();
+    for (const eventType of ['permission_request', 'turn_complete'] as const) {
+      const { run } = engine.ingest({ ...watcher, source, eventType, toolName: 'edit', filePath: 'main.ts' });
+      expect(run.status).toBe(eventType === 'permission_request' ? 'needs_attention' : 'completed_unseen');
+      for (const type of ['heartbeat', 'turn_complete', 'turn_cancel', 'turn_start'] as const) {
+        const update = { ...watcher, eventType: type, timestamp: now + 1, toolName: 'read', filePath: 'other.ts' };
+        expect(engine.ingest(update)).toEqual({ run, notifications: [] });
+      }
+      expect(engine.ingest({ ...watcher, turnId: 'two' }).run).toEqual(run);
+      expect(engine.getSnapshot().runs).toEqual([run]);
+    }
+    expect(engine.ingest({ ...watcher, turnId: 'two', timestamp: now + 2 }).run)
+      .toMatchObject({ status: 'running', source: 'watcher', turnId: 'two', touchedFiles: [] });
   });
 });
 

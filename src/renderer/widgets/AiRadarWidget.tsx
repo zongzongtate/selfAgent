@@ -60,7 +60,7 @@ const QuotaBarRow: React.FC<{ bucket: QuotaBucket; now: number }> = ({ bucket, n
   const pct = Math.max(0, Math.min(100, Math.round(bucket.remainingPercent)));
   const resetText = formatResetCountdown(bucket.resetAt, now);
 
-  const showInlineDetail = bucket.window === 'context' || bucket.window === 'credits';
+  const showInlineDetail = bucket.window === 'credits' || (bucket.window === 'weekly' && Boolean(bucket.detail?.includes('$')));
 
   return (
     <div className="space-y-1" title={bucket.detail || undefined}>
@@ -186,8 +186,8 @@ export const AiRadarWidget: React.FC = () => {
           </div>
         </div>
 
-        {/* Model + Thinking Effort + Context Budget Badges */}
-        {(modelText || effortText || run.contextRemainingPercent !== undefined) && (
+        {/* Model + Thinking Effort Badges */}
+        {(modelText || effortText) && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {modelText && (
               <span
@@ -204,11 +204,6 @@ export const AiRadarWidget: React.FC = () => {
               >
                 <Brain className="size-3.5 shrink-0" />
                 思考强度: {effortText}
-              </span>
-            )}
-            {run.contextRemainingPercent !== undefined && (
-              <span className="pill-neutral px-2 py-0.5 rounded-md font-mono-num font-semibold">
-                上下文余量 {run.contextRemainingPercent}%
               </span>
             )}
           </div>
@@ -365,12 +360,26 @@ export const AiRadarWidget: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <div className="text-xs text-[var(--text-secondary)] py-1">
-                {quotaLoading ? '正在读取 Codex 额度状态...' : '暂未检测到 Codex 限额数据'}
+              <div className="space-y-2 py-1">
+                <div className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {quotaLoading
+                    ? '正在查询 Codex 周额度...'
+                    : quota?.codex.error ||
+                      quota?.codex.note ||
+                      '暂未获取到 Codex 周额度'}
+                </div>
+                {!quotaLoading && (
+                  <button
+                    onClick={() => setSettingsModalOpen(true)}
+                    className="px-2.5 py-1 rounded-lg btn-secondary text-xs font-semibold cursor-pointer"
+                  >
+                    配置 Sub2API Key 获取周额度
+                  </button>
+                )}
               </div>
             )}
 
-            {quota?.codex.note && (
+            {quota?.codex.buckets && quota.codex.buckets.length > 0 && quota?.codex.note && (
               <div className="text-xs text-[var(--text-muted)] leading-relaxed border-t border-[var(--border-subtle)] pt-2">
                 {quota.codex.note}
               </div>

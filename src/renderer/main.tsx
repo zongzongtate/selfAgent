@@ -15,8 +15,10 @@ function resolveRoute(): 'main' | 'hud' | 'command' {
 const route = resolveRoute();
 
 if (route === 'hud' || route === 'command') {
+  document.title = '';
   document.documentElement.style.background = 'transparent';
   document.body.style.background = 'transparent';
+  document.body.classList.remove('bg-[var(--bg-canvas)]');
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

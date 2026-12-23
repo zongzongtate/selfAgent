@@ -56,6 +56,7 @@ export interface IpcContext {
   getMainWindow: () => BrowserWindow | null;
   broadcastRadar: () => void;
   broadcastQuota: () => Promise<void>;
+  broadcastTasks: () => void;
   broadcastHudQuickData: () => void;
   onSettingsUpdated: (settings: WorkbenchSettings) => void;
   handleWindowControl: (action: string) => void;
@@ -120,11 +121,27 @@ export function registerIpcHandlers(ctx: IpcContext): void {
       hasSavedPassword: ctx.sshCredentials.hasPassword(h.id),
     }));
 
+  const SUB2API_VAULT_KEY = '__selftool_sub2api_api_key__';
+
+  const enrichSettings = (raw: WorkbenchSettings): WorkbenchSettings => {
+    const suggestedUrl = ctx.quotaService.getSuggestedSub2ApiUrl();
+    const hasKey =
+      ctx.sshCredentials.hasPassword(SUB2API_VAULT_KEY) || Boolean(process.env.SUB2API_API_KEY);
+    return {
+      ...raw,
+      sub2api: {
+        enabled: raw.sub2api?.enabled ?? true,
+        baseUrl: raw.sub2api?.baseUrl || suggestedUrl,
+        hasApiKey: hasKey,
+      },
+    };
+  };
+
   handleTrusted(
     'workbench:bootstrap',
     ['main', 'hud', 'command'],
     async (_role): Promise<WorkbenchBootstrapData> => {
-      const settings = ctx.store.getSettings();
+      const settings = enrichSettings(ctx.store.getSettings());
       const layouts = ctx.store.getLayouts();
       const existingHosts = ctx.store.getSshHosts();
       const mergedHosts = ctx.sshService.importFromSshConfig(existingHosts);
@@ -180,7 +197,7 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   });
 
   handleTrusted('settings:save', ['main'], (_role, patch: Partial<WorkbenchSettings>) => {
-    const updated = ctx.store.saveSettings(patch);
+    const updated = enrichSettings(ctx.store.saveSettings(patch));
     ctx.onSettingsUpdated(updated);
     return updated;
   });
@@ -193,7 +210,31 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     ctx.store.saveLayout(name, items)
   );
 
-  handleTrusted('tasks:save', ['main'], (_role, tasks: TaskItem[]) => ctx.store.saveTasks(tasks));
+  handleTrusted('tasks:save', ['main'], (_role, tasks: TaskItem[]) => {
+    const saved = ctx.store.saveTasks(tasks);
+    ctx.broadcastTasks();
+    return saved;
+  });
+
+  handleTrusted('tasks:toggle-status', ['main', 'hud'], (_role, taskId: string) => {
+    const current = ctx.store.getTasks();
+    let changed = false;
+    const next = current.map((t) => {
+      if (t.id !== taskId) return t;
+      changed = true;
+      const done = t.status !== 'done';
+      return {
+        ...t,
+        status: done ? ('done' as const) : ('todo' as const),
+        progress: done ? 100 : 0,
+        updatedAt: Date.now(),
+      };
+    });
+    if (!changed) return current;
+    const saved = ctx.store.saveTasks(next);
+    ctx.broadcastTasks();
+    return saved;
+  });
 
   handleTrusted('watchlist:save', ['main'], (_role, rules: WatchedProcessRule[]) =>
     ctx.store.saveWatchedProcesses(rules)
@@ -488,6 +529,57 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     await ctx.broadcastQuota();
     return snap;
   });
+  handleTrusted(
+    'quota:save-sub2api-key',
+    ['main'],
+    async (_role, apiKey: string, baseUrl?: string) => {
+      const cleaned = (apiKey || '').trim();
+      if (!cleaned) return { ok: false, persisted: false };
+      if (baseUrl !== undefined) {
+        const cur = ctx.store.getSettings();
+        ctx.store.saveSettings({
+          sub2api: {
+            enabled: cur.sub2api?.enabled ?? true,
+            baseUrl: baseUrl.trim(),
+          },
+        });
+      }
+      const res = ctx.sshCredentials.savePassword(SUB2API_VAULT_KEY, cleaned);
+      await ctx.broadcastQuota();
+      return res;
+    }
+  );
+  handleTrusted('quota:delete-sub2api-key', ['main'], async (_role) => {
+    ctx.sshCredentials.deletePassword(SUB2API_VAULT_KEY);
+    await ctx.broadcastQuota();
+    return { ok: true };
+  });
+  handleTrusted(
+    'quota:test-sub2api',
+    ['main'],
+    async (_role, baseUrl: string, apiKeyInput?: string) => {
+      const key =
+        (apiKeyInput || '').trim() ||
+        ctx.sshCredentials.getPassword(SUB2API_VAULT_KEY) ||
+        process.env.SUB2API_API_KEY ||
+        '';
+      if (!key) {
+        return { ok: false, message: '请先输入 Sub2API API Key (sk-...)' };
+      }
+      const res = await ctx.quotaService.querySub2ApiUsage(baseUrl, key);
+      if (res.ok && res.report.buckets.length > 0) {
+        const first = res.report.buckets[0];
+        return {
+          ok: true,
+          message: `连接成功！${first.group} · ${first.label} ${first.remainingPercent}%${first.detail ? ` (${first.detail})` : ''}`,
+        };
+      }
+      return {
+        ok: res.ok,
+        message: res.report.error || res.report.note || '连接成功但未返回周额度窗口',
+      };
+    }
+  );
   handleTrusted('radar:dismiss', ['main', 'hud'], (_role, runId: string) => {
     ctx.radar.dismiss(runId);
     ctx.broadcastRadar();

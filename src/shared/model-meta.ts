@@ -27,7 +27,7 @@ function agyLabel(base: string): string {
   const id = base.toLowerCase();
   if (id === 'gemini-pro-orchestrator-neon') return 'Orchestrator (Neon)';
   if (id === 'gemini-pro-orchestrator') return 'Orchestrator (Carbon)';
-  const gemini = id.match(/^gemini-(?:4-)?(neon|carbon|helium|hydrogen)$/);
+  const gemini = id.match(/^gemini-(?:4-)?(neon|carbon|helium|hydrogen)(?:-tiered)?$/);
   if (gemini) return `Gemini ${capitalize(gemini[1])}`;
   const claude = id.match(/^claude-(opus|sonnet|haiku)-(\d+)-(\d+)$/);
   if (claude) return `Claude ${capitalize(claude[1])} ${claude[2]}.${claude[3]}`;

@@ -14,6 +14,7 @@ export type RadarNotificationIntent = {
 const active = (run: AgentRun) =>
   run.status === 'running' || run.status === 'needs_attention';
 const copyRun = (run: AgentRun): AgentRun => ({ ...run, touchedFiles: [...run.touchedFiles] });
+const sourceRank = { managed: 3, hook: 3, watcher: 2, heuristic: 1 };
 
 // Keep original spelling for display. Only compare normalized keys.
 function pathKey(path: string, cwd = ''): string {
@@ -46,17 +47,35 @@ export class RadarEngine {
     const previous = this.runs.get(id);
     const notifications: RadarNotificationIntent[] = [];
     const heuristic = source === 'heuristic';
-    const confidence = heuristic ? 'low' : event.confidence ?? 'high';
+    const confidence = heuristic ? 'low' : source === 'watcher' ? 'high' : event.confidence ?? 'high';
     const differentTurn = previous?.turnId && event.turnId && previous.turnId !== event.turnId;
     const starting = eventType === 'turn_start' || eventType === 'session_start';
     if (previous && (now < previous.lastActiveAt || (differentTurn && !starting))) {
       return { run: copyRun(previous), notifications };
     }
+    if (previous && sourceRank[source] < sourceRank[previous.source]) {
+      // A watcher can take over only on a new turn after the previous one stopped running.
+      const newTurn = source === 'watcher' && eventType === 'turn_start' && previous.status !== 'running'
+        && now > previous.lastActiveAt && (!previous.turnId || !event.turnId || differentTurn);
+      if (source === 'watcher' && previous.status === 'running'
+          && (eventType === 'heartbeat' || eventType === 'turn_start')) {
+        const meta = parseModelAndEffort(agent, event.model, event.reasoningEffort);
+        previous.model ??= meta.model;
+        previous.modelLabel ??= event.modelLabel ?? meta.modelLabel;
+        previous.reasoningEffort ??= meta.reasoningEffort;
+        previous.clientSurface ??= event.clientSurface;
+        if (!previous.cwd && event.cwd) {
+          previous.cwd = event.cwd;
+          previous.project = event.cwd.split(/[\\/]/).filter(Boolean).at(-1) || previous.project;
+          previous.branch = this.git.get(pathKey(event.cwd))?.branch;
+        }
+      }
+      if (!newTurn && !(heuristic && eventType === 'turn_cancel')) {
+        return { run: copyRun(previous), notifications };
+      }
+    }
     if (previous && eventType === 'turn_cancel') {
       this.dismiss(id);
-      return { run: copyRun(previous), notifications };
-    }
-    if (previous && heuristic && previous.confidence === 'high' && previous.status !== 'running') {
       return { run: copyRun(previous), notifications };
     }
 
@@ -170,9 +189,8 @@ export class RadarEngine {
           modelLabel: existingTarget.modelLabel ?? oldRun.modelLabel,
           reasoningEffort: existingTarget.reasoningEffort ?? oldRun.reasoningEffort,
           contextRemainingPercent: existingTarget.contextRemainingPercent ?? oldRun.contextRemainingPercent,
-          source: existingTarget.source === 'managed' || oldRun.source === 'managed'
-            ? 'managed'
-            : existingTarget.source,
+          source: oldRun.source === 'managed' || sourceRank[oldRun.source] > sourceRank[existingTarget.source]
+            ? oldRun.source : existingTarget.source,
           confidence:
             existingTarget.confidence === 'high' || oldRun.confidence === 'high'
               ? 'high'

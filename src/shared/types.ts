@@ -10,12 +10,14 @@ export type RadarStatus =
 
 export type RadarConfidence = 'high' | 'low';
 
+export type RadarSource = 'managed' | 'hook' | 'watcher' | 'heuristic';
+
 export interface AgentRun {
   id: string;
   agent: AgentKind;
   conversationId: string;
   turnId?: string;
-  source: 'managed' | 'hook' | 'heuristic';
+  source: RadarSource;
   clientSurface?: ClientSurface;
   model?: string;
   modelLabel?: string;
@@ -40,7 +42,7 @@ export interface AgentRun {
 
 export interface IncomingRadarEvent {
   agent: AgentKind;
-  source: 'managed' | 'hook' | 'heuristic';
+  source: RadarSource;
   eventType:
     | 'session_start'
     | 'turn_start'
@@ -69,13 +71,13 @@ export interface IncomingRadarEvent {
 }
 
 // ---------------------------------------------------------------------------
-// Account Quota & Context Budget Progress Bars (AGY & Codex)
+// Account Quota Progress Bars (AGY & Codex Weekly)
 // ---------------------------------------------------------------------------
 export interface QuotaBucket {
   id: string;
   group: string;
   label: string;
-  window: '5h' | 'weekly' | 'context' | 'credits' | 'other';
+  window: '5h' | 'weekly' | 'daily' | 'credits' | 'other';
   remainingPercent: number; // 0..100
   resetAt?: string; // ISO timestamp
   detail?: string;
@@ -84,7 +86,7 @@ export interface QuotaBucket {
 export interface AgentQuotaReport {
   agent: AgentKind;
   available: boolean;
-  source: 'agy_cli' | 'codex_rate_limits' | 'codex_context_fallback' | 'unavailable';
+  source: 'agy_cli' | 'codex_rate_limits' | 'sub2api' | 'unavailable';
   providerLabel?: string;
   activeModel?: string;
   activeModelLabel?: string;
@@ -93,6 +95,12 @@ export interface AgentQuotaReport {
   note?: string;
   error?: string;
   updatedAt: number;
+}
+
+export interface Sub2ApiQuotaConfig {
+  enabled: boolean;
+  baseUrl: string;
+  hasApiKey?: boolean;
 }
 
 export interface QuotaSnapshot {
@@ -442,6 +450,7 @@ export interface WorkbenchSettings {
   codexCliPath: string;
   processPollIntervalMs: number;
   lanHub: LanHubConfig;
+  sub2api?: Sub2ApiQuotaConfig;
   enabledWidgets: string[];
   layoutLocked: boolean;
 }

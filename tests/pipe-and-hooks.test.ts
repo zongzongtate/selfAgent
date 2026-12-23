@@ -2,6 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  DesktopSessionWatcher,
+  inspectAgyTranscriptTail,
+  inspectCodexRolloutTail,
+} from '../src/main/services/desktop-session-watcher';
 import { HookManager } from '../src/main/services/hook-manager';
 import { RadarPipeCollector } from '../src/main/services/pipe-collector';
 import { WidgetService } from '../src/main/services/widget-service';
@@ -465,5 +470,118 @@ describe('Security & Lifecycle Hardening Regressions', () => {
     expect(events[2]).toMatchObject({ type: 'delta', text: 'READY' });
     expect(events[3]).toMatchObject({ type: 'result', status: 'SUCCESS', text: 'READY\n' });
     expect(isAgyRunTrulySuccessful(events, 0)).toEqual({ ok: true, status: 'SUCCESS' });
+  });
+
+  it('detects live running Antigravity Desktop and Codex Desktop sessions via DesktopSessionWatcher without loading idle history', () => {
+    const root = makeTempDir('selftool-desktop-watcher-');
+    const geminiDir = path.join(root, '.gemini');
+    const codexSessionsDir = path.join(root, '.codex', 'sessions', '2026', '12', '23');
+    fs.mkdirSync(codexSessionsDir, { recursive: true });
+
+    // 1. Active AGY Desktop conversation (last step has tool_calls -> running)
+    const activeAgyLog = path.join(
+      geminiDir,
+      'antigravity',
+      'brain',
+      'agy-live-1111',
+      '.system_generated',
+      'logs',
+      'transcript.jsonl'
+    );
+    fs.mkdirSync(path.dirname(activeAgyLog), { recursive: true });
+    fs.writeFileSync(
+      activeAgyLog,
+      [
+        JSON.stringify({ type: 'USER_INPUT', status: 'DONE', content: 'redacted' }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          model: 'gemini-4-hydrogen-tiered-high',
+          tool_calls: [{ name: 'run_command' }],
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // 2. Idle historical AGY conversation (DONE without tool_calls -> must NOT appear on cold start!)
+    const idleAgyLog = path.join(
+      geminiDir,
+      'antigravity',
+      'brain',
+      'agy-old-2222',
+      '.system_generated',
+      'logs',
+      'transcript.jsonl'
+    );
+    fs.mkdirSync(path.dirname(idleAgyLog), { recursive: true });
+    fs.writeFileSync(
+      idleAgyLog,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        model: 'gemini-4-neon-medium',
+        content: 'done',
+      }) + '\n',
+      'utf8'
+    );
+
+    // 3. Active Codex Desktop rollout (task_started after no task_complete -> running)
+    const activeCodexRollout = path.join(codexSessionsDir, 'rollout-live.jsonl');
+    fs.writeFileSync(
+      activeCodexRollout,
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id: 'codex-live-3333', cwd: 'D:\\tools\\self-tool', originator: 'Codex Desktop' },
+        }),
+        JSON.stringify({ type: 'event_msg', payload: { type: 'task_started' } }),
+        JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6.3-astra', effort: 'high' } }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    expect(inspectAgyTranscriptTail(activeAgyLog)?.running).toBe(true);
+    expect(inspectAgyTranscriptTail(idleAgyLog)?.running).toBe(false);
+    expect(inspectCodexRolloutTail(activeCodexRollout)?.running).toBe(true);
+
+    const radar = new RadarEngine();
+    const watcher = new DesktopSessionWatcher((ev) => radar.ingest(ev), {
+      geminiDir,
+      codexSessionsDir: path.join(root, '.codex', 'sessions'),
+    });
+
+    const t0 = Date.now();
+    watcher.scanOnce(t0);
+    const snap1 = radar.getSnapshot(t0);
+    expect(snap1.counts.running).toBe(2);
+    expect(snap1.runs.find((r) => r.conversationId === 'agy-old-2222')).toBeUndefined();
+
+    const agyRun = snap1.runs.find((r) => r.conversationId === 'agy-live-1111');
+    expect(agyRun?.clientSurface).toBe('desktop');
+    expect(agyRun?.modelLabel).toBe('Gemini Hydrogen');
+    expect(agyRun?.reasoningEffort).toBe('high');
+
+    const codexRun = snap1.runs.find((r) => r.conversationId === 'codex-live-3333');
+    expect(codexRun?.clientSurface).toBe('desktop');
+    expect(codexRun?.modelLabel).toBe('GPT-6.3 Astra');
+    expect(codexRun?.reasoningEffort).toBe('high');
+
+    // Now simulate AGY finishing its turn -> transitions running -> completed_unseen
+    fs.appendFileSync(
+      activeAgyLog,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        model: 'gemini-4-hydrogen-tiered-high',
+        content: 'all done',
+      }) + '\n',
+      'utf8'
+    );
+    const future = new Date(t0 + 2000);
+    fs.utimesSync(activeAgyLog, future, future);
+
+    watcher.scanOnce(t0 + 3000);
+    const snap2 = radar.getSnapshot(t0 + 3000);
+    expect(snap2.runs.find((r) => r.conversationId === 'agy-live-1111')?.status).toBe('completed_unseen');
   });
 });
