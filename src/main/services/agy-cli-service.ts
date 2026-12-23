@@ -507,12 +507,21 @@ export class AgyCliService {
     const s = this.sessions.get(sessionKey);
     if (!s) return false;
     s.cancelRequested = true;
+    s.finalized = true;
     this.sessions.delete(sessionKey);
     try {
       s.child.kill();
     } catch {
       // ignore
     }
+    this.onStreamEvent({
+      sessionKey: s.sessionKey,
+      conversationId: s.conversationId,
+      type: 'result',
+      status: 'CANCELED',
+      text: '已取消',
+      timestamp: Date.now(),
+    });
     this.onRadarEvent({
       agent: s.agent,
       source: 'managed',

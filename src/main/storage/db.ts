@@ -5,6 +5,7 @@ import type {
   ProjectSnapshot,
   SshHostProfile,
   TaskItem,
+  WatchedProcessRule,
 } from '../../shared/types';
 
 /**
@@ -28,6 +29,7 @@ interface SqliteDbLike {
 
 export interface PersistedCollections {
   tasks: TaskItem[];
+  watchedProcesses: WatchedProcessRule[];
   sshHosts: SshHostProfile[];
   snippets: ClipboardSnippet[];
   snapshots: ProjectSnapshot[];

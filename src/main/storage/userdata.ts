@@ -8,6 +8,7 @@ import type {
   SshHostProfile,
   TaskItem,
   ThemeTokens,
+  WatchedProcessRule,
   WorkbenchSettings,
 } from '../../shared/types';
 import { WorkbenchDatabase } from './db';
@@ -191,9 +192,10 @@ export const DEFAULT_SSH_HOSTS: SshHostProfile[] = [
     hostName: '192.168.1.100',
     user: 'ubuntu',
     port: 22,
+    authMethod: 'default_key',
     env: 'DEV',
     group: '示例主机',
-    pinned: false,
+    pinned: true,
     fromSshConfig: false,
     monitorProcesses: false,
     presets: [
@@ -234,6 +236,7 @@ export class UserdataStore {
   private ensureDefaultConfigs(projectRoot: string): void {
     if (!fs.existsSync(this.settingsPath)) {
       const defaults: WorkbenchSettings = {
+        uiMode: 'simple',
         activeProject: 'self-tool',
         activeProjectDir: projectRoot,
         themeId: 'obsidian-amber',
@@ -441,6 +444,14 @@ export class UserdataStore {
   public saveTasks(tasks: TaskItem[]): TaskItem[] {
     this.db.saveCollection('tasks', tasks);
     return tasks;
+  }
+
+  public getWatchedProcesses(): WatchedProcessRule[] {
+    return this.db.loadCollection('watchedProcesses', []);
+  }
+  public saveWatchedProcesses(rules: WatchedProcessRule[]): WatchedProcessRule[] {
+    this.db.saveCollection('watchedProcesses', rules);
+    return rules;
   }
 
   public getSshHosts(): SshHostProfile[] {

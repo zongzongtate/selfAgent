@@ -18,12 +18,11 @@ import { HookManager } from './services/hook-manager';
 import { NotificationService } from './services/notification-service';
 import { getDefaultRadarPipeName, RadarPipeCollector } from './services/pipe-collector';
 import { ProcessMonitorService } from './services/process-service';
+import { SshCredentialService } from './services/ssh-credential-service';
 import { SshService } from './services/ssh-service';
 import { WidgetService } from './services/widget-service';
 import { UserdataStore } from './storage/userdata';
 
-// Only load Vite dev server when explicitly launched in dev mode (`SELFT_DEV=1`)
-// and NEVER when packaged, so `npm start` always loads `dist-renderer/index.html`.
 const isDev = !app.isPackaged && process.env.SELFT_DEV === '1';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5178';
 
@@ -35,6 +34,8 @@ const gitInspectCooldown = new Map<string, number>();
 
 let tray: Tray | null = null;
 let isQuitting = false;
+let hudResizingProgrammatically = false;
+let hudMoveSaveTimer: NodeJS.Timeout | null = null;
 
 let store: UserdataStore;
 let radar: RadarEngine;
@@ -43,17 +44,13 @@ let hookManager: HookManager;
 let agyCli: AgyCliService;
 let processService: ProcessMonitorService;
 let sshService: SshService;
+let sshCredentials: SshCredentialService;
 let gitService: GitConflictService;
 let clipboardService: ClipboardService;
 let notificationService: NotificationService;
 let widgetService: WidgetService;
 let sweepTimer: NodeJS.Timeout | null = null;
 
-/**
- * Resolves a persistent `userdata` directory that survives Portable EXE exit
- * (`PORTABLE_EXECUTABLE_DIR` is the real folder containing the portable EXE,
- * whereas `process.execPath` lives inside a temp dir wiped on exit!).
- */
 function resolvePersistentPaths(): { userdataDir: string; defaultProjectDir: string } {
   const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
   if (portableDir) {
@@ -110,13 +107,13 @@ function createTrayIcon(): Electron.NativeImage {
 
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
-    width: 1380,
-    height: 880,
-    minWidth: 960,
+    width: 1320,
+    height: 860,
+    minWidth: 940,
     minHeight: 620,
     frame: false,
     backgroundColor: '#0b0e14',
-    title: 'SelfTool — Personal DIY Workbench',
+    title: 'SelfTool — 个人工作台',
     show: false,
     webPreferences: {
       preload: getPreloadPath(),
@@ -140,25 +137,93 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
-function positionHudWindow(win: BrowserWindow, edge: 'left' | 'right', expanded: boolean): void {
-  const display = screen.getPrimaryDisplay();
-  const { x, y, width, height } = display.workArea;
-  const w = expanded ? 330 : 124;
-  const h = expanded ? 340 : 108;
-  const targetX = edge === 'left' ? x + 8 : x + width - w - 8;
-  const targetY = y + Math.round(height * 0.22);
-  win.setBounds({ x: targetX, y: targetY, width: w, height: h }, true);
+const HUD_COLLAPSED = { width: 152, height: 148 };
+const HUD_EXPANDED = { width: 356, height: 428 };
+let hudIsExpanded = false;
+let hudCollapsedAnchor: { x: number; y: number } | null = null;
+
+function clampToWorkArea(
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): { x: number; y: number } {
+  const display =
+    screen.getDisplayMatching({ x: Math.round(x), y: Math.round(y), width, height }) ||
+    screen.getPrimaryDisplay();
+  const { x: waX, y: waY, width: waW, height: waH } = display.workArea;
+  return {
+    x: Math.round(Math.max(waX + 4, Math.min(x, waX + waW - width - 4))),
+    y: Math.round(Math.max(waY + 4, Math.min(y, waY + waH - height - 4))),
+  };
+}
+
+function resizeHudKeepingPosition(
+  win: BrowserWindow,
+  settings: WorkbenchSettings,
+  expanded: boolean
+): void {
+  const cur = win.getBounds();
+  const target = expanded ? HUD_EXPANDED : HUD_COLLAPSED;
+
+  if (expanded) {
+    if (!hudIsExpanded) {
+      hudCollapsedAnchor = { x: cur.x, y: cur.y };
+    }
+    const anchor = hudCollapsedAnchor || settings.hudPosition || { x: cur.x, y: cur.y };
+    const display =
+      screen.getDisplayMatching({
+        x: anchor.x,
+        y: anchor.y,
+        width: HUD_COLLAPSED.width,
+        height: HUD_COLLAPSED.height,
+      }) || screen.getPrimaryDisplay();
+    const { x: waX, width: waW } = display.workArea;
+    const isOnRightHalf = anchor.x + HUD_COLLAPSED.width / 2 > waX + waW / 2;
+    const desiredX = isOnRightHalf ? anchor.x + HUD_COLLAPSED.width - target.width : anchor.x;
+    const clamped = clampToWorkArea(desiredX, anchor.y, target.width, target.height);
+
+    hudIsExpanded = true;
+    hudResizingProgrammatically = true;
+    win.setBounds({ x: clamped.x, y: clamped.y, width: target.width, height: target.height }, false);
+    setTimeout(() => {
+      hudResizingProgrammatically = false;
+    }, 120);
+  } else {
+    const anchor = hudCollapsedAnchor || settings.hudPosition || { x: cur.x, y: cur.y };
+    const clamped = clampToWorkArea(anchor.x, anchor.y, target.width, target.height);
+    hudCollapsedAnchor = clamped;
+    hudIsExpanded = false;
+    hudResizingProgrammatically = true;
+    win.setBounds({ x: clamped.x, y: clamped.y, width: target.width, height: target.height }, false);
+    setTimeout(() => {
+      hudResizingProgrammatically = false;
+    }, 120);
+  }
 }
 
 function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
+  const display = screen.getPrimaryDisplay();
+  const { x, y, width, height } = display.workArea;
+  const rawX =
+    settings.hudPosition?.x ??
+    (settings.hudEdge === 'left' ? x + 10 : x + width - HUD_COLLAPSED.width - 10);
+  const rawY = settings.hudPosition?.y ?? y + Math.round(height * 0.18);
+  const clampedInit = clampToWorkArea(rawX, rawY, HUD_COLLAPSED.width, HUD_COLLAPSED.height);
+  hudCollapsedAnchor = clampedInit;
+  hudIsExpanded = false;
+
   const win = new BrowserWindow({
-    width: 124,
-    height: 108,
+    width: HUD_COLLAPSED.width,
+    height: HUD_COLLAPSED.height,
+    x: clampedInit.x,
+    y: clampedInit.y,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,
+    movable: true,
     focusable: true,
     hasShadow: false,
     show: settings.hudEnabled,
@@ -173,8 +238,31 @@ function createHudWindow(settings: WorkbenchSettings): BrowserWindow {
   windowRoles.set(win.webContents.id, 'hud');
   hardenWindowNavigation(win);
   win.setAlwaysOnTop(true, 'screen-saver');
-  positionHudWindow(win, settings.hudEdge, false);
   loadRoute(win, 'hud');
+
+  // Synchronously track user's dragged position; persist debounced to disk
+  win.on('moved', () => {
+    if (hudResizingProgrammatically || win.isDestroyed()) return;
+    const b = win.getBounds();
+    if (!hudIsExpanded) {
+      hudCollapsedAnchor = { x: b.x, y: b.y };
+    } else {
+      const displayNow = screen.getDisplayMatching(b) || screen.getPrimaryDisplay();
+      const isOnRightHalf = b.x + b.width / 2 > displayNow.workArea.x + displayNow.workArea.width / 2;
+      hudCollapsedAnchor = clampToWorkArea(
+        isOnRightHalf ? b.x + b.width - HUD_COLLAPSED.width : b.x,
+        b.y,
+        HUD_COLLAPSED.width,
+        HUD_COLLAPSED.height
+      );
+    }
+    if (hudMoveSaveTimer) clearTimeout(hudMoveSaveTimer);
+    hudMoveSaveTimer = setTimeout(() => {
+      if (win.isDestroyed() || !hudCollapsedAnchor) return;
+      store.saveSettings({ hudPosition: hudCollapsedAnchor });
+    }, 250);
+  });
+
   win.on('closed', () => windowRoles.delete(win.webContents.id));
   return win;
 }
@@ -222,11 +310,21 @@ function broadcastToAll(channel: string, payload: unknown): void {
   }
 }
 
+function broadcastHudQuickData(): void {
+  if (!hudWindow || hudWindow.isDestroyed()) return;
+  const sshHosts = store.getSshHosts().map((h) => ({
+    ...h,
+    hasSavedPassword: sshCredentials.hasPassword(h.id),
+  }));
+  const snippets = store.getSnippets();
+  hudWindow.webContents.send('push:hud-data-updated', { sshHosts, snippets });
+}
+
 function updateTrayTooltip(): void {
   if (!tray) return;
   const snap = radar.getSnapshot();
   tray.setToolTip(
-    `SelfTool Workbench · AI运行 ${snap.counts.running} · 待处理 ${snap.counts.needsAttention} · 刚完成 ${snap.counts.completedUnseen}`
+    `SelfTool 工作台 · AI运行 ${snap.counts.running} · 待处理 ${snap.counts.needsAttention} · 刚完成 ${snap.counts.completedUnseen}`
   );
 }
 
@@ -269,7 +367,7 @@ function registerShortcuts(settings: WorkbenchSettings): void {
     try {
       globalShortcut.register(accel, fn);
     } catch {
-      // Ignore hotkey conflicts cleanly
+      // ignore conflicts
     }
   };
 
@@ -323,7 +421,7 @@ function setupTray(): void {
         },
       },
       {
-        label: '切换贴边 HUD',
+        label: '显示/隐藏悬浮 HUD',
         click: () => {
           if (!hudWindow) return;
           if (hudWindow.isVisible()) hudWindow.hide();
@@ -385,10 +483,10 @@ function handleWindowControl(action: string): void {
       else hudWindow?.showInactive();
       break;
     case 'hud-expand':
-      if (hudWindow) positionHudWindow(hudWindow, settings.hudEdge, true);
+      if (hudWindow) resizeHudKeepingPosition(hudWindow, settings, true);
       break;
     case 'hud-collapse':
-      if (hudWindow) positionHudWindow(hudWindow, settings.hudEdge, false);
+      if (hudWindow) resizeHudKeepingPosition(hudWindow, settings, false);
       break;
   }
 }
@@ -413,6 +511,7 @@ if (!gotLock) {
     clipboardService = new ClipboardService(gitService);
     notificationService = new NotificationService();
     sshService = new SshService();
+    sshCredentials = new SshCredentialService(userdataDir);
     processService = new ProcessMonitorService(
       () => store.getSshHosts(),
       () => store.getSettings().lanHub
@@ -427,7 +526,7 @@ if (!gotLock) {
     try {
       hookManager.ensureForwarderDeployed();
     } catch {
-      // Non-fatal on startup; surfaced if user installs hooks
+      // non-fatal
     }
 
     agyCli = new AgyCliService(
@@ -457,6 +556,7 @@ if (!gotLock) {
       agyCli,
       processService,
       sshService,
+      sshCredentials,
       gitService,
       clipboardService,
       notificationService,
@@ -464,11 +564,11 @@ if (!gotLock) {
       getWindowRole: (id) => windowRoles.get(id),
       getMainWindow: () => mainWindow,
       broadcastRadar,
+      broadcastHudQuickData,
       onSettingsUpdated: (updated) => {
         registerShortcuts(updated);
         if (hudWindow) {
           if (updated.hudEnabled) {
-            positionHudWindow(hudWindow, updated.hudEdge, false);
             hudWindow.showInactive();
           } else {
             hudWindow.hide();
@@ -498,6 +598,7 @@ if (!gotLock) {
     isQuitting = true;
     globalShortcut.unregisterAll();
     if (sweepTimer) clearInterval(sweepTimer);
+    if (hudMoveSaveTimer) clearTimeout(hudMoveSaveTimer);
     agyCli?.dispose();
     widgetService?.stopWatching();
     void pipeCollector?.stop();

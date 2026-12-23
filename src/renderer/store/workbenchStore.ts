@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { evaluateWatchlist } from '../../shared/process-watchlist';
 import { redactSecrets } from '../../shared/templates';
 import type {
   AgyContextAttachment,
@@ -14,6 +15,8 @@ import type {
   SshHostProfile,
   TaskItem,
   ThemeTokens,
+  WatchedProcessRule,
+  WatchedProcessStatus,
   WorkbenchBootstrapData,
   WorkbenchSettings,
 } from '../../shared/types';
@@ -21,7 +24,6 @@ import type {
 type BusHandler = (payload?: unknown) => void;
 type ActionHandler = (payload?: unknown) => void | Promise<void>;
 
-// Lightweight in-memory Event Bus + Action Registry for decoupled DIY module workflows
 class WorkbenchBus {
   private listeners = new Map<string, Set<BusHandler>>();
   private actions = new Map<string, ActionHandler>();
@@ -40,7 +42,7 @@ class WorkbenchBus {
       try {
         fn(payload);
       } catch {
-        // isolate subscriber errors
+        // isolate errors
       }
     }
   }
@@ -61,6 +63,8 @@ class WorkbenchBus {
 
 export const workbenchBus = new WorkbenchBus();
 
+export type SimpleNavTab = 'tasks' | 'radar' | 'processes' | 'ssh' | 'clipboard' | 'more';
+
 interface AgySessionState {
   sessionKey: string;
   conversationId?: string;
@@ -69,6 +73,8 @@ interface AgySessionState {
   lastPrompt: string;
 }
 
+let watchPrevStates = new Map<string, { running: boolean; lastSeenAt?: number }>();
+
 interface WorkbenchStoreState {
   ready: boolean;
   userdataDir: string;
@@ -76,7 +82,11 @@ interface WorkbenchStoreState {
   themes: ThemeTokens[];
   layouts: Record<string, GridLayoutItem[]>;
   activeLayoutName: string;
+  activeNavTab: SimpleNavTab;
+
   tasks: TaskItem[];
+  watchedProcesses: WatchedProcessRule[];
+  watchedStatuses: WatchedProcessStatus[];
   processes: ProcessInfo[];
   processesLoading: boolean;
   sshHosts: SshHostProfile[];
@@ -87,16 +97,15 @@ interface WorkbenchStoreState {
   cliStatus: WorkbenchBootstrapData['cliStatus'];
   hookStatus: HookStatusReport | null;
 
-  // Context Registry: selected items ready to send to AGY CLI
   agyAttachments: AgyContextAttachment[];
   agyPromptDraft: string;
   agySessions: Record<string, AgySessionState>;
   settingsModalOpen: boolean;
   toastMessage: string | null;
 
-  // Actions
   bootstrap: () => Promise<void>;
   applyTheme: (themeId: string) => void;
+  setActiveNavTab: (tab: SimpleNavTab) => void;
   setSettingsModalOpen: (open: boolean) => void;
   showToast: (msg: string) => void;
 
@@ -106,6 +115,7 @@ interface WorkbenchStoreState {
   setActiveLayoutName: (name: string) => void;
 
   saveTasks: (tasks: TaskItem[]) => Promise<void>;
+  saveWatchedProcesses: (rules: WatchedProcessRule[]) => Promise<void>;
   refreshProcesses: () => Promise<void>;
   saveSshHosts: (hosts: SshHostProfile[]) => Promise<void>;
   importSshConfig: () => Promise<void>;
@@ -124,7 +134,6 @@ interface WorkbenchStoreState {
 
   setDiyWidgets: (widgets: LoadedDiyWidget[]) => void;
 
-  // Context Registry + AGY Streaming
   addAgyAttachment: (item: Omit<AgyContextAttachment, 'id' | 'redactedCount'>) => void;
   removeAgyAttachment: (id: string) => void;
   clearAgyAttachments: () => void;
@@ -134,7 +143,15 @@ interface WorkbenchStoreState {
     suggestedPrompt: string
   ) => void;
   pushAgyStreamEvent: (ev: AgyStreamEvent) => void;
-  startAgySession: (sessionKey: string, prompt: string, opts?: { mode?: WorkbenchSettings['agyDefaultMode']; conversationId?: string; title?: string }) => Promise<void>;
+  startAgySession: (
+    sessionKey: string,
+    prompt: string,
+    opts?: {
+      mode?: WorkbenchSettings['agyDefaultMode'];
+      conversationId?: string;
+      title?: string;
+    }
+  ) => Promise<void>;
   clearAgySession: (sessionKey: string) => void;
 }
 
@@ -158,7 +175,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   themes: [],
   layouts: {},
   activeLayoutName: 'default',
+  activeNavTab: 'tasks',
+
   tasks: [],
+  watchedProcesses: [],
+  watchedStatuses: [],
   processes: [],
   processesLoading: false,
   sshHosts: [],
@@ -184,6 +205,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
   },
 
+  setActiveNavTab: (tab) => set({ activeNavTab: tab }),
   setSettingsModalOpen: (open) => set({ settingsModalOpen: open }),
 
   showToast: (msg) => {
@@ -192,19 +214,23 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       if (get().toastMessage === msg) {
         set({ toastMessage: null });
       }
-    }, 2600);
+    }, 2800);
   },
 
   bootstrap: async () => {
     const data = await window.workbench.bootstrap();
+    const evaluated = evaluateWatchlist(data.watchedProcesses || [], [], watchPrevStates);
+    watchPrevStates = evaluated.nextStates;
     set({
       ready: true,
       userdataDir: data.userdataDir,
-      settings: data.settings,
+      settings: { uiMode: 'simple', ...data.settings },
       themes: data.themes,
       layouts: data.layouts,
       activeLayoutName: data.activeLayoutName,
       tasks: data.tasks,
+      watchedProcesses: data.watchedProcesses || [],
+      watchedStatuses: evaluated.statuses,
       sshHosts: data.sshHosts,
       snippets: data.snippets,
       snapshots: data.snapshots,
@@ -242,26 +268,41 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     await window.workbench.saveTasks(tasks);
   },
 
+  saveWatchedProcesses: async (rules) => {
+    const saved = await window.workbench.saveWatchedProcesses(rules);
+    const evaluated = evaluateWatchlist(saved, get().processes, watchPrevStates);
+    watchPrevStates = evaluated.nextStates;
+    set({ watchedProcesses: saved, watchedStatuses: evaluated.statuses });
+  },
+
   refreshProcesses: async () => {
     if (get().processesLoading) return;
     set({ processesLoading: true });
     try {
       const processes = await window.workbench.listProcesses();
-      set({ processes, processesLoading: false });
+      const evaluated = evaluateWatchlist(get().watchedProcesses, processes, watchPrevStates);
+      watchPrevStates = evaluated.nextStates;
+      for (const exited of evaluated.exitedRules) {
+        void window.workbench.notifySimple(
+          '监控的进程已结束',
+          `「${exited.label}」刚刚停止运行`
+        );
+      }
+      set({ processes, watchedStatuses: evaluated.statuses, processesLoading: false });
     } catch {
       set({ processesLoading: false });
     }
   },
 
   saveSshHosts: async (hosts) => {
-    set({ sshHosts: hosts });
-    await window.workbench.saveSshHosts(hosts);
+    const saved = await window.workbench.saveSshHosts(hosts);
+    set({ sshHosts: saved });
   },
 
   importSshConfig: async () => {
     const hosts = await window.workbench.importSshConfig();
     set({ sshHosts: hosts });
-    get().showToast(`已同步 ~/.ssh/config（共 ${hosts.length} 台主机）`);
+    get().showToast(`已导入 ~/.ssh/config（共 ${hosts.length} 台主机）`);
   },
 
   saveSnippets: async (snippets) => {
@@ -299,13 +340,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   installHooks: async (target) => {
     const hookStatus = await window.workbench.installHooks(target);
     set({ hookStatus });
-    get().showToast(`已写入 ${target.toUpperCase()} 官方 Hooks 配置`);
+    get().showToast(`已开启 ${target.toUpperCase()} 对话自动监听`);
   },
 
   uninstallHooks: async (target) => {
     const hookStatus = await window.workbench.uninstallHooks(target);
     set({ hookStatus });
-    get().showToast(`已移除 ${target.toUpperCase()} 的 SelfTool Hook`);
+    get().showToast(`已关闭 ${target.toUpperCase()} 对话自动监听`);
   },
 
   refreshCliStatus: async () => {
@@ -337,8 +378,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   sendContextToAgy: (attachment, suggestedPrompt) => {
     get().addAgyAttachment(attachment);
     set({ agyPromptDraft: suggestedPrompt });
+    if ((get().settings?.uiMode || 'simple') === 'simple') {
+      set({ activeNavTab: 'more' });
+    }
     workbenchBus.emit('agy:focus-mini');
-    get().showToast(`已载入上下文「${attachment.label}」到 AGY 助手`);
+    get().showToast(`已发送「${attachment.label}」给 AGY 助手`);
   },
 
   pushAgyStreamEvent: (ev) => {
@@ -391,7 +435,17 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     });
 
     if (!res.ok) {
-      get().showToast(res.error || 'AGY CLI 启动失败');
+      set((s) => {
+        const cur = s.agySessions[sessionKey];
+        if (!cur) return {};
+        return {
+          agySessions: {
+            ...s.agySessions,
+            [sessionKey]: { ...cur, running: false },
+          },
+        };
+      });
+      get().showToast(res.error || 'AGY 启动失败');
     }
   },
 

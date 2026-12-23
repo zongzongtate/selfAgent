@@ -147,6 +147,29 @@ export interface ProcessInfo {
   elapsedSec?: number;
 }
 
+export type WatchMatchMode = 'keyword' | 'exact_pid';
+
+export interface WatchedProcessRule {
+  id: string;
+  label: string;
+  matchMode: WatchMatchMode;
+  provider: 'all' | 'local' | 'ssh' | 'lan';
+  deviceId?: string;
+  processName?: string; // e.g. "python.exe" or "node.exe"
+  keyword?: string; // matches name or commandLine (case-insensitive)
+  exactPid?: number;
+  exactCreateTime?: string;
+  notifyOnExit: boolean;
+  createdAt: number;
+}
+
+export interface WatchedProcessStatus {
+  rule: WatchedProcessRule;
+  running: boolean;
+  matches: ProcessInfo[];
+  lastSeenAt?: number;
+}
+
 export interface LanHubConfig {
   enabled: boolean;
   endpointUrl: string;
@@ -157,6 +180,8 @@ export interface LanHubConfig {
 // SSH Launcher
 // ---------------------------------------------------------------------------
 export type SshEnvTag = 'DEV' | 'TEST' | 'PROD';
+
+export type SshAuthMethod = 'default_key' | 'identity_file' | 'password' | 'ssh_config';
 
 export interface SshCommandPreset {
   id: string;
@@ -172,7 +197,11 @@ export interface SshHostProfile {
   hostName: string;
   user?: string;
   port?: number;
+  authMethod?: SshAuthMethod;
   identityFile?: string;
+  proxyJump?: string;
+  hasSavedPassword?: boolean;
+  copyPasswordOnConnect?: boolean;
   env: SshEnvTag;
   group: string;
   pinned: boolean;
@@ -349,12 +378,14 @@ export interface ThemeTokens {
 }
 
 export interface WorkbenchSettings {
+  uiMode?: 'simple' | 'grid';
   activeProject: string;
   activeProjectDir: string;
   themeId: string;
   hudEnabled: boolean;
   hudEdge: 'right' | 'left';
   hudAutoHide: boolean;
+  hudPosition?: { x: number; y: number };
   shortcuts: {
     toggleMain: string;
     toggleCommandBar: string;
@@ -375,6 +406,7 @@ export interface WorkbenchBootstrapData {
   layouts: Record<string, GridLayoutItem[]>;
   activeLayoutName: string;
   tasks: TaskItem[];
+  watchedProcesses: WatchedProcessRule[];
   sshHosts: SshHostProfile[];
   snippets: ClipboardSnippet[];
   snapshots: ProjectSnapshot[];

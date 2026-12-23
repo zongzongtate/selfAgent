@@ -1,6 +1,6 @@
 import type { SshEnvTag, SshHostProfile } from './types';
 
-function environment(alias: string, host: string): SshEnvTag {
+export function inferSshEnvironment(alias: string, host: string): SshEnvTag {
   const name = `${alias} ${host}`;
   if (/(?:^|[^a-z])(?:prod(?:uction)?|prd|online|master|live)(?![a-z])/i.test(name)) return 'PROD';
   if (/(?:^|[^a-z])(?:test|stage|staging|stg|qa|uat)(?![a-z])/i.test(name)) return 'TEST';
@@ -73,7 +73,7 @@ export function parseSshConfig(configText: string): SshHostProfile[] {
     const hostName = (options.get('hostname') ?? alias).replace(/%h/g, () => alias);
     const port = Number(options.get('port'));
     return {
-      id: `ssh:${alias}`, alias, hostName, env: environment(alias, hostName),
+      id: `ssh:${alias}`, alias, hostName, env: inferSshEnvironment(alias, hostName),
       user: options.get('user'), identityFile: options.get('identityfile'),
       port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined,
       group: 'SSH Config', pinned: false, presets: [], fromSshConfig: true,
@@ -122,36 +122,81 @@ export function assessSshCommandRisk(
   };
 }
 
-const SAFE_SSH_TOKEN = /^[A-Za-z0-9._:@%+[\]-]{1,253}$/;
-const SAFE_SSH_USER = /^[A-Za-z0-9._-]{1,64}$/;
+type Connection = Pick<SshHostProfile,
+  'alias' | 'hostName' | 'user' | 'port' | 'identityFile' | 'fromSshConfig' | 'authMethod' | 'proxyJump'>;
+
+function authMethod(host: Connection) {
+  // Profiles saved before authMethod was introduced used these two fields.
+  return host.authMethod ?? (host.fromSshConfig ? 'ssh_config' : host.identityFile ? 'identity_file' : 'default_key');
+}
+
+const SAFE_SSH_USER = /^(?!-)[A-Za-z0-9._-]{1,64}$/;
+
+export function normalizeSshHostName(address: string): string {
+  return address.includes(':') ? address.replace(/^\[(.*)\]$/, '$1') : address;
+}
+
+function validAddress(address: string): boolean {
+  if (typeof address !== 'string' || !address || address.length > 253) return false;
+  if (address.includes(':')) {
+    const ip = normalizeSshHostName(address);
+    if (!/^[a-fA-F0-9:.]+$/.test(ip)) return false;
+    try {
+      // The URL parser validates compressed IPv6 and IPv4-mapped addresses in both runtimes.
+      new URL(`http://[${ip}]/`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (/^\d+(?:\.\d+){3}$/.test(address)) {
+    return address.split('.').every(part => part.length <= 3 && Number(part) <= 255);
+  }
+  return address.replace(/\.$/, '').split('.').every(label => /^(?!-)[\w-]{1,63}(?<!-)$/.test(label));
+}
+
+function validPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function validJump(hop: string): boolean {
+  const match = /^(?:([^@]+)@)?(\[[^\]]+\]|[^:@]+)(?::(\d{1,5}))?$/.exec(hop);
+  return !!match && (!match[1] || SAFE_SSH_USER.test(match[1])) && validAddress(match[2])
+    && (!match[3] || validPort(Number(match[3])));
+}
 
 export function validateSshHost(
-  host: Pick<SshHostProfile, 'alias' | 'hostName' | 'user' | 'port' | 'identityFile' | 'fromSshConfig'>
+  host: Connection
 ): { ok: true } | { ok: false; error: string } {
-  const targetToken = host.fromSshConfig ? host.alias : host.hostName;
-  if (!targetToken || targetToken.startsWith('-') || !SAFE_SSH_TOKEN.test(targetToken)) {
+  const method = authMethod(host);
+  if (!['ssh_config', 'password', 'identity_file', 'default_key'].includes(method)) {
+    return { ok: false, error: 'SSH 认证方式不合法' };
+  }
+  const config = method === 'ssh_config';
+  if (!validAddress(config ? host.alias : host.hostName)) {
     return { ok: false, error: 'SSH 主机别名或地址包含非法字符或以 "-" 开头' };
   }
-  if (!host.fromSshConfig && host.user !== undefined && host.user !== '') {
-    if (host.user.startsWith('-') || !SAFE_SSH_USER.test(host.user)) {
-      return { ok: false, error: 'SSH 用户名格式不合法' };
-    }
+  if (!config && host.user && !SAFE_SSH_USER.test(host.user)) {
+    return { ok: false, error: 'SSH 用户名格式不合法' };
   }
-  if (!host.fromSshConfig && host.port !== undefined) {
-    if (!Number.isInteger(host.port) || host.port < 1 || host.port > 65535) {
-      return { ok: false, error: 'SSH 端口必须是 1-65535 的整数' };
-    }
+  if (!config && host.port !== undefined && !validPort(host.port)) {
+    return { ok: false, error: 'SSH 端口必须是 1-65535 的整数' };
   }
-  if (!host.fromSshConfig && host.identityFile !== undefined && host.identityFile !== '') {
-    if (host.identityFile.startsWith('-') || /[\r\n\u0000;&|`]/.test(host.identityFile)) {
+  if (method === 'identity_file') {
+    const path = host.identityFile;
+    if (typeof path !== 'string' || !path || path !== path.trim() || path.startsWith('-') || /[\\/]$/.test(path)
+      || !/^[\p{L}\p{M}\p{N} ._:/\\~@#+(),=-]+$/u.test(path)) {
       return { ok: false, error: 'SSH 私钥路径不合法' };
     }
+  }
+  if (host.proxyJump && (typeof host.proxyJump !== 'string' || !host.proxyJump.split(',').every(validJump))) {
+    return { ok: false, error: 'SSH 跳板机格式应为 [用户@]主机[:端口]，IPv6 需使用方括号' };
   }
   return { ok: true };
 }
 
 export function buildSafeSshArgs(
-  host: Pick<SshHostProfile, 'alias' | 'hostName' | 'user' | 'port' | 'identityFile' | 'fromSshConfig'>,
+  host: Connection,
   opts?: { batchMode?: boolean; connectTimeoutSec?: number; forceTty?: boolean; remoteCommand?: string }
 ): { ok: true; args: string[] } | { ok: false; error: string } {
   const checked = validateSshHost(host);
@@ -167,20 +212,23 @@ export function buildSafeSshArgs(
   if (opts?.forceTty) {
     args.push('-t');
   }
-  if (!host.fromSshConfig) {
+  const method = authMethod(host);
+  if (method !== 'ssh_config') {
     if (host.port && host.port !== 22) {
       args.push('-p', String(host.port));
     }
-    if (host.identityFile) {
+    if (method === 'identity_file' && host.identityFile) {
       args.push('-i', host.identityFile);
     }
+    if (method === 'password' && !opts?.batchMode) {
+      args.push('-o', 'PreferredAuthentications=password,keyboard-interactive');
+    }
   }
+  if (host.proxyJump) args.push('-J', host.proxyJump);
 
-  const destination = host.fromSshConfig
+  const destination = method === 'ssh_config'
     ? host.alias
-    : host.user
-      ? `${host.user}@${host.hostName}`
-      : host.hostName;
+    : (host.user ? `${host.user}@` : '') + normalizeSshHostName(host.hostName);
 
   // `--` terminates OpenSSH option parsing so destination can never be parsed as `-o...`
   args.push('--', destination);

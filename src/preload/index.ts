@@ -16,6 +16,7 @@ import type {
   TaskItem,
   TemplateContextVars,
   ThemeTokens,
+  WatchedProcessRule,
   WorkbenchBootstrapData,
   WorkbenchSettings,
 } from '../shared/types';
@@ -41,6 +42,7 @@ export interface WorkbenchApi {
   saveLayout: (name: string, items: GridLayoutItem[]) => Promise<Record<string, GridLayoutItem[]>>;
 
   saveTasks: (tasks: TaskItem[]) => Promise<TaskItem[]>;
+  saveWatchedProcesses: (rules: WatchedProcessRule[]) => Promise<WatchedProcessRule[]>;
 
   listProcesses: () => Promise<ProcessInfo[]>;
   terminateProcess: (
@@ -50,10 +52,25 @@ export interface WorkbenchApi {
 
   saveSshHosts: (hosts: SshHostProfile[]) => Promise<SshHostProfile[]>;
   importSshConfig: () => Promise<SshHostProfile[]>;
+  pickSshIdentityFile: () => Promise<{ canceled: boolean; filePath?: string }>;
+  saveSshPassword: (
+    hostId: string,
+    password: string
+  ) => Promise<{ ok: boolean; persisted: boolean }>;
+  deleteSshPassword: (hostId: string) => Promise<{ ok: boolean }>;
+  testSshConnection: (
+    hostId: string
+  ) => Promise<{ ok: boolean; latencyMs: number; message: string }>;
   sshOpenTerminal: (
     hostId: string,
     initialCommand?: string
-  ) => Promise<{ ok: boolean; blocked?: boolean; reasons?: string[]; error?: string }>;
+  ) => Promise<{
+    ok: boolean;
+    blocked?: boolean;
+    reasons?: string[];
+    error?: string;
+    passwordCopied?: boolean;
+  }>;
   sshRunCommand: (hostId: string, command: string) => Promise<SshExecResult>;
 
   saveSnippets: (snippets: ClipboardSnippet[]) => Promise<ClipboardSnippet[]>;
@@ -119,6 +136,9 @@ export interface WorkbenchApi {
   onRadarUpdated: (cb: (snapshot: RadarSnapshot) => void) => () => void;
   onAgyStream: (cb: (event: AgyStreamEvent) => void) => () => void;
   onDiyWidgetsReloaded: (cb: (widgets: LoadedDiyWidget[]) => void) => () => void;
+  onHudDataUpdated: (
+    cb: (data: { sshHosts: SshHostProfile[]; snippets: ClipboardSnippet[] }) => void
+  ) => () => void;
 }
 
 function subscribe<T>(channel: string, cb: (data: T) => void): () => void {
@@ -139,6 +159,7 @@ const api: WorkbenchApi = {
   saveLayout: (name, items) => ipcRenderer.invoke('layout:save', name, items),
 
   saveTasks: (tasks) => ipcRenderer.invoke('tasks:save', tasks),
+  saveWatchedProcesses: (rules) => ipcRenderer.invoke('watchlist:save', rules),
 
   listProcesses: () => ipcRenderer.invoke('processes:list'),
   terminateProcess: (pid, expectedCreateTime) =>
@@ -146,6 +167,10 @@ const api: WorkbenchApi = {
 
   saveSshHosts: (hosts) => ipcRenderer.invoke('ssh:save-hosts', hosts),
   importSshConfig: () => ipcRenderer.invoke('ssh:import-config'),
+  pickSshIdentityFile: () => ipcRenderer.invoke('ssh:pick-identity-file'),
+  saveSshPassword: (hostId, password) => ipcRenderer.invoke('ssh:save-password', hostId, password),
+  deleteSshPassword: (hostId) => ipcRenderer.invoke('ssh:delete-password', hostId),
+  testSshConnection: (hostId) => ipcRenderer.invoke('ssh:test-connection', hostId),
   sshOpenTerminal: (hostId, initialCommand) =>
     ipcRenderer.invoke('ssh:open-terminal', hostId, initialCommand),
   sshRunCommand: (hostId, command) => ipcRenderer.invoke('ssh:run-command', hostId, command),
@@ -189,6 +214,7 @@ const api: WorkbenchApi = {
   onRadarUpdated: (cb) => subscribe('push:radar-updated', cb),
   onAgyStream: (cb) => subscribe('push:agy-stream', cb),
   onDiyWidgetsReloaded: (cb) => subscribe('push:diy-widgets-reloaded', cb),
+  onHudDataUpdated: (cb) => subscribe('push:hud-data-updated', cb),
 };
 
 contextBridge.exposeInMainWorld('workbench', api);

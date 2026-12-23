@@ -137,7 +137,7 @@ export const SettingsModal: React.FC = () => {
                 onClick={runP0Smoke}
                 className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer disabled:opacity-50"
               >
-                {testing ? '自检中...' : '运行 P0 链路自检'}
+                {testing ? '测试中...' : '一键测试监听连通'}
               </button>
             </div>
 

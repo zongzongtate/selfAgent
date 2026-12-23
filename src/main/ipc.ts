@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { RadarEngine } from '../shared/radar-engine';
 import { assessSshCommandRisk } from '../shared/ssh-guard';
@@ -14,6 +15,7 @@ import type {
   TaskItem,
   TemplateContextVars,
   ThemeTokens,
+  WatchedProcessRule,
   WorkbenchBootstrapData,
   WorkbenchSettings,
 } from '../shared/types';
@@ -28,6 +30,7 @@ import type { HookManager } from './services/hook-manager';
 import type { NotificationService } from './services/notification-service';
 import type { RadarPipeCollector } from './services/pipe-collector';
 import type { ProcessMonitorService } from './services/process-service';
+import type { SshCredentialService } from './services/ssh-credential-service';
 import type { SshService } from './services/ssh-service';
 import type { WidgetService } from './services/widget-service';
 import type { UserdataStore } from './storage/userdata';
@@ -42,6 +45,7 @@ export interface IpcContext {
   agyCli: AgyCliService;
   processService: ProcessMonitorService;
   sshService: SshService;
+  sshCredentials: SshCredentialService;
   gitService: GitConflictService;
   clipboardService: ClipboardService;
   notificationService: NotificationService;
@@ -49,6 +53,7 @@ export interface IpcContext {
   getWindowRole: (webContentsId: number) => WindowRole | undefined;
   getMainWindow: () => BrowserWindow | null;
   broadcastRadar: () => void;
+  broadcastHudQuickData: () => void;
   onSettingsUpdated: (settings: WorkbenchSettings) => void;
   handleWindowControl: (action: string) => void;
   handleIncomingRadarEvent: (event: IncomingRadarEvent) => void;
@@ -57,7 +62,6 @@ export interface IpcContext {
 function isSafeLocalAbsolutePath(p: string): boolean {
   if (typeof p !== 'string' || !p.trim() || /[\r\n\u0000]/.test(p)) return false;
   const trimmed = p.trim();
-  // Reject UNC network shares (\\server\share) and Win32 device namespaces (\\?\, \\.\)
   if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false;
   return path.isAbsolute(trimmed);
 }
@@ -70,7 +74,7 @@ export function registerIpcHandlers(ctx: IpcContext): void {
   const handleTrusted = <TArgs extends unknown[], TRes>(
     channel: string,
     allowedRoles: WindowRole[],
-    handler: (...args: TArgs) => TRes | Promise<TRes>
+    handler: (ctxRole: WindowRole, ...args: TArgs) => TRes | Promise<TRes>
   ) => {
     ipcMain.handle(channel, (ev, ...args: unknown[]) => {
       const win = BrowserWindow.fromWebContents(ev.sender);
@@ -78,12 +82,10 @@ export function registerIpcHandlers(ctx: IpcContext): void {
       if (!win || !role || !allowedRoles.includes(role)) {
         throw new Error(`IPC denied for channel "${channel}"`);
       }
-      // Enforce top-level mainFrame only (sandboxed DIY widget iframes have no preload,
-      // and even if navigated, subframes cannot invoke privileged IPC).
       if (ev.senderFrame !== win.webContents.mainFrame) {
         throw new Error(`Subframe IPC denied for channel "${channel}"`);
       }
-      return handler(...(args as TArgs));
+      return handler(role, ...(args as TArgs));
     });
   };
 
@@ -109,33 +111,50 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     return res.response === 1;
   };
 
-  handleTrusted('workbench:bootstrap', ['main', 'hud', 'command'], async (): Promise<WorkbenchBootstrapData> => {
-    const settings = ctx.store.getSettings();
-    const layouts = ctx.store.getLayouts();
-    const sshHosts = ctx.sshService.importFromSshConfig(ctx.store.getSshHosts());
-    const cliStatus = await ctx.agyCli.getCliStatus();
-    return {
-      settings,
-      themes: ctx.store.getThemes(),
-      layouts,
-      activeLayoutName: 'default',
-      tasks: ctx.store.getTasks(),
-      sshHosts,
-      snippets: ctx.store.getSnippets(),
-      snapshots: ctx.store.getSnapshots(),
-      diyWidgets: ctx.widgetService.listWidgets(),
-      radar: ctx.radar.getSnapshot(),
-      cliStatus,
-      hookStatus: ctx.hookManager.getStatus(ctx.pipeCollector.getStats()),
-      userdataDir: ctx.store.userdataDir,
-    };
-  });
+  const enrichSshHosts = (hosts: SshHostProfile[]): SshHostProfile[] =>
+    hosts.map((h) => ({
+      ...h,
+      hasSavedPassword: ctx.sshCredentials.hasPassword(h.id),
+    }));
 
-  handleTrusted('workbench:window-control', ['main', 'hud', 'command'], (action: string) => {
+  handleTrusted(
+    'workbench:bootstrap',
+    ['main', 'hud', 'command'],
+    async (_role): Promise<WorkbenchBootstrapData> => {
+      const settings = ctx.store.getSettings();
+      const layouts = ctx.store.getLayouts();
+      const existingHosts = ctx.store.getSshHosts();
+      const mergedHosts = ctx.sshService.importFromSshConfig(existingHosts);
+      // Persist newly imported ~/.ssh/config hosts immediately so test/connect lookups succeed
+      if (mergedHosts.length !== existingHosts.length) {
+        ctx.store.saveSshHosts(mergedHosts);
+      }
+      const sshHosts = enrichSshHosts(mergedHosts);
+      const cliStatus = await ctx.agyCli.getCliStatus();
+      return {
+        settings,
+        themes: ctx.store.getThemes(),
+        layouts,
+        activeLayoutName: 'default',
+        tasks: ctx.store.getTasks(),
+        watchedProcesses: ctx.store.getWatchedProcesses(),
+        sshHosts,
+        snippets: ctx.store.getSnippets(),
+        snapshots: ctx.store.getSnapshots(),
+        diyWidgets: ctx.widgetService.listWidgets(),
+        radar: ctx.radar.getSnapshot(),
+        cliStatus,
+        hookStatus: ctx.hookManager.getStatus(ctx.pipeCollector.getStats()),
+        userdataDir: ctx.store.userdataDir,
+      };
+    }
+  );
+
+  handleTrusted('workbench:window-control', ['main', 'hud', 'command'], (_role, action: string) => {
     ctx.handleWindowControl(action);
   });
 
-  handleTrusted('workbench:open-path', ['main'], async (targetPath: string) => {
+  handleTrusted('workbench:open-path', ['main'], async (_role, targetPath: string) => {
     if (!isSafeLocalAbsolutePath(targetPath)) {
       return { ok: false, error: '仅允许打开本机绝对路径（已拦截 UNC/相对路径）' };
     }
@@ -149,7 +168,6 @@ export function registerIpcHandlers(ctx: IpcContext): void {
         const errStr = await shell.openPath(real);
         return errStr ? { ok: false, error: errStr } : { ok: true };
       }
-      // For files, reveal in Explorer instead of executing them
       shell.showItemInFolder(real);
       return { ok: true };
     } catch (err) {
@@ -157,76 +175,167 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     }
   });
 
-  handleTrusted('settings:save', ['main'], (patch: Partial<WorkbenchSettings>) => {
+  handleTrusted('settings:save', ['main'], (_role, patch: Partial<WorkbenchSettings>) => {
     const updated = ctx.store.saveSettings(patch);
     ctx.onSettingsUpdated(updated);
     return updated;
   });
 
-  handleTrusted('themes:save', ['main'], (themes: ThemeTokens[]) =>
+  handleTrusted('themes:save', ['main'], (_role, themes: ThemeTokens[]) =>
     ctx.store.saveThemes(themes)
   );
 
-  handleTrusted('layout:save', ['main'], (name: string, items: GridLayoutItem[]) =>
+  handleTrusted('layout:save', ['main'], (_role, name: string, items: GridLayoutItem[]) =>
     ctx.store.saveLayout(name, items)
   );
 
-  handleTrusted('tasks:save', ['main'], (tasks: TaskItem[]) => ctx.store.saveTasks(tasks));
+  handleTrusted('tasks:save', ['main'], (_role, tasks: TaskItem[]) => ctx.store.saveTasks(tasks));
 
-  handleTrusted('processes:list', ['main'], () => ctx.processService.listAll());
+  handleTrusted('watchlist:save', ['main'], (_role, rules: WatchedProcessRule[]) =>
+    ctx.store.saveWatchedProcesses(rules)
+  );
+
+  handleTrusted('processes:list', ['main'], (_role) => ctx.processService.listAll());
 
   handleTrusted(
     'processes:terminate',
     ['main'],
-    async (pid: number, expectedCreateTime?: string) => {
+    async (_role, pid: number, expectedCreateTime?: string) => {
       const approved = await confirmInMain(
-        '确认终止本地进程树',
-        `确定要强制终止本地进程 PID ${pid} 及其子进程吗？`,
-        '此操作将调用 taskkill /T /F，并由主进程再次核验进程创建时间以防 PID 复用误杀。'
+        '确认停止进程',
+        `确定要停止本机进程 PID ${pid} 及其子进程吗？`,
+        '将核验进程启动时间以防误杀其他程序。'
       );
       if (!approved) return { ok: false, error: '用户已取消' };
       return ctx.processService.terminateLocalProcess(pid, expectedCreateTime);
     }
   );
 
-  handleTrusted('ssh:save-hosts', ['main'], (hosts: SshHostProfile[]) =>
-    ctx.store.saveSshHosts(hosts)
+  handleTrusted('ssh:save-hosts', ['main'], (_role, hosts: SshHostProfile[]) => {
+    const saved = enrichSshHosts(ctx.store.saveSshHosts(hosts));
+    ctx.broadcastHudQuickData();
+    return saved;
+  });
+
+  handleTrusted('ssh:import-config', ['main'], (_role) => {
+    const merged = ctx.sshService.importFromSshConfig(ctx.store.getSshHosts());
+    const saved = enrichSshHosts(ctx.store.saveSshHosts(merged));
+    ctx.broadcastHudQuickData();
+    return saved;
+  });
+
+  handleTrusted('ssh:pick-identity-file', ['main'], async (_role) => {
+    const sshDir = path.join(os.homedir(), '.ssh');
+    const parent = ctx.getMainWindow();
+    const opts = {
+      title: '选择 SSH 私钥文件',
+      defaultPath: fs.existsSync(sshDir) ? sshDir : os.homedir(),
+      properties: ['openFile' as const],
+    };
+    const res = parent
+      ? await dialog.showOpenDialog(parent, opts)
+      : await dialog.showOpenDialog(opts);
+    if (res.canceled || !res.filePaths[0]) {
+      return { canceled: true };
+    }
+    return { canceled: false, filePath: res.filePaths[0] };
+  });
+
+  handleTrusted(
+    'ssh:save-password',
+    ['main'],
+    (_role, hostId: string, password: string) => {
+      const result = ctx.sshCredentials.savePassword(hostId, password);
+      const hosts = ctx.store.getSshHosts().map((h) =>
+        h.id === hostId ? { ...h, hasSavedPassword: result.ok } : h
+      );
+      ctx.store.saveSshHosts(hosts);
+      ctx.broadcastHudQuickData();
+      return result;
+    }
   );
 
-  handleTrusted('ssh:import-config', ['main'], () => {
-    const merged = ctx.sshService.importFromSshConfig(ctx.store.getSshHosts());
-    return ctx.store.saveSshHosts(merged);
+  handleTrusted('ssh:delete-password', ['main'], (_role, hostId: string) => {
+    ctx.sshCredentials.deletePassword(hostId);
+    const hosts = ctx.store.getSshHosts().map((h) =>
+      h.id === hostId ? { ...h, hasSavedPassword: false } : h
+    );
+    ctx.store.saveSshHosts(hosts);
+    ctx.broadcastHudQuickData();
+    return { ok: true };
+  });
+
+  handleTrusted('ssh:test-connection', ['main'], async (_role, hostId: string) => {
+    const host = ctx.store.getSshHosts().find((h) => h.id === hostId);
+    if (!host) return { ok: false, latencyMs: 0, message: '未找到该主机配置' };
+    return ctx.sshService.testConnection(host);
   });
 
   handleTrusted(
     'ssh:open-terminal',
-    ['main'],
-    async (hostId: string, initialCommand?: string) => {
+    ['main', 'hud'],
+    async (role, hostId: string, initialCommand?: string) => {
       const host = ctx.store.getSshHosts().find((h) => h.id === hostId);
       if (!host) return { ok: false, error: '未找到对应的已保存 SSH 主机配置' };
 
+      // HUD may only invoke saved preset commands (never arbitrary ad-hoc commands)
+      let resolvedCommand = initialCommand;
+      if (role === 'hud' && initialCommand) {
+        const matchedPreset = host.presets.find(
+          (p) => p.id === initialCommand || p.command === initialCommand
+        );
+        if (!matchedPreset) {
+          return { ok: false, blocked: true, reasons: ['浮窗仅允许执行已保存的预设快捷指令'] };
+        }
+        resolvedCommand = matchedPreset.command;
+      }
+
       let approved = false;
-      if (initialCommand) {
-        const risk = assessSshCommandRisk(host, initialCommand);
+      if (resolvedCommand) {
+        const risk = assessSshCommandRisk(host, resolvedCommand);
         if (risk.requiresConfirm) {
           approved = await confirmInMain(
             `SSH 危险操作二次确认 [${host.env}]`,
             `目标主机：${host.alias} (${host.hostName})`,
-            `命令：${initialCommand}\n\n风险原因：${risk.reasons.join('；')}`
+            `命令：${resolvedCommand}\n\n风险原因：${risk.reasons.join('；')}`
           );
           if (!approved) {
             return { ok: false, blocked: true, reasons: ['用户取消执行'] };
           }
         }
       }
-      return ctx.sshService.openInteractiveTerminal(host, initialCommand, approved);
+
+      const res = await ctx.sshService.openInteractiveTerminal(host, resolvedCommand, approved);
+
+      // Copy DPAPI password ONLY when user explicitly opted in (`copyPasswordOnConnect === true`)
+      // AND ONLY AFTER the terminal spawned successfully.
+      let passwordCopied = false;
+      if (
+        res.ok &&
+        host.authMethod === 'password' &&
+        host.copyPasswordOnConnect === true &&
+        ctx.sshCredentials.hasPassword(host.id)
+      ) {
+        const pwd = ctx.sshCredentials.getPassword(host.id);
+        if (pwd) {
+          ctx.clipboardService.writeText(pwd);
+          passwordCopied = true;
+          setTimeout(() => {
+            if (ctx.clipboardService.readText() === pwd) {
+              ctx.clipboardService.writeText('');
+            }
+          }, 15_000);
+        }
+      }
+
+      return { ...res, passwordCopied };
     }
   );
 
   handleTrusted(
     'ssh:run-command',
     ['main'],
-    async (hostId: string, command: string) => {
+    async (_role, hostId: string, command: string) => {
       const host = ctx.store.getSshHosts().find((h) => h.id === hostId);
       if (!host) {
         return {
@@ -266,28 +375,34 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     }
   );
 
-  handleTrusted('snippets:save', ['main'], (snippets: ClipboardSnippet[]) =>
-    ctx.store.saveSnippets(snippets)
+  handleTrusted('snippets:save', ['main'], (_role, snippets: ClipboardSnippet[]) => {
+    const saved = ctx.store.saveSnippets(snippets);
+    ctx.broadcastHudQuickData();
+    return saved;
+  });
+
+  // HUD intentionally does NOT get `clipboard:read` (least privilege)
+  handleTrusted('clipboard:read', ['main', 'command'], (_role) =>
+    ctx.clipboardService.readText()
   );
-  handleTrusted('clipboard:read', ['main', 'command'], () => ctx.clipboardService.readText());
-  handleTrusted('clipboard:write', ['main', 'command'], (text: string) =>
+  handleTrusted('clipboard:write', ['main', 'command', 'hud'], (_role, text: string) =>
     ctx.clipboardService.writeText(text)
   );
   handleTrusted(
     'clipboard:resolve-template',
-    ['main', 'command'],
-    (template: string, overrides: Partial<TemplateContextVars>) =>
+    ['main', 'command', 'hud'],
+    (_role, template: string, overrides: Partial<TemplateContextVars>) =>
       ctx.clipboardService.resolveTemplate(template, overrides)
   );
 
-  handleTrusted('snapshots:save', ['main'], (snapshots: ProjectSnapshot[]) =>
+  handleTrusted('snapshots:save', ['main'], (_role, snapshots: ProjectSnapshot[]) =>
     ctx.store.saveSnapshots(snapshots)
   );
 
   handleTrusted(
     'snapshots:run-cmd',
     ['main'],
-    async (snapshotId: string, commandIndex: number) => {
+    async (_role, snapshotId: string, commandIndex: number) => {
       const snap = ctx.store.getSnapshots().find((s) => s.id === snapshotId);
       const entry = snap?.launchCommands?.[commandIndex];
       if (!snap || !entry) {
@@ -360,18 +475,18 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     }
   );
 
-  handleTrusted('radar:get', ['main', 'hud', 'command'], () => ctx.radar.getSnapshot());
-  handleTrusted('radar:dismiss', ['main', 'hud'], (runId: string) => {
+  handleTrusted('radar:get', ['main', 'hud', 'command'], (_role) => ctx.radar.getSnapshot());
+  handleTrusted('radar:dismiss', ['main', 'hud'], (_role, runId: string) => {
     ctx.radar.dismiss(runId);
     ctx.broadcastRadar();
     return ctx.radar.getSnapshot();
   });
-  handleTrusted('radar:dismiss-completed', ['main', 'hud'], () => {
+  handleTrusted('radar:dismiss-completed', ['main', 'hud'], (_role) => {
     ctx.radar.dismissCompleted();
     ctx.broadcastRadar();
     return ctx.radar.getSnapshot();
   });
-  handleTrusted('radar:set-focus', ['main', 'hud'], (patch: Partial<FocusModeState>) => {
+  handleTrusted('radar:set-focus', ['main', 'hud'], (_role, patch: Partial<FocusModeState>) => {
     const res = ctx.radar.setFocusMode(patch);
     if (res.flushedSummaryCount > 0) {
       ctx.notificationService.notifySimple(
@@ -383,7 +498,7 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     ctx.broadcastRadar();
     return ctx.radar.getSnapshot();
   });
-  handleTrusted('radar:inject-test', ['main'], (event: IncomingRadarEvent) => {
+  handleTrusted('radar:inject-test', ['main'], (_role, event: IncomingRadarEvent) => {
     if (app.isPackaged) {
       throw new Error('Test IPC disabled in packaged builds');
     }
@@ -391,27 +506,27 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     return ctx.radar.getSnapshot();
   });
 
-  handleTrusted('git:diff-summary', ['main'], (cwd: string) =>
+  handleTrusted('git:diff-summary', ['main'], (_role, cwd: string) =>
     ctx.gitService.getGitDiffSummary(cwd)
   );
-  handleTrusted('git:create-worktree', ['main'], (cwd: string, branchName: string) =>
+  handleTrusted('git:create-worktree', ['main'], (_role, cwd: string, branchName: string) =>
     ctx.gitService.createWorktree(cwd, branchName)
   );
 
-  handleTrusted('hooks:status', ['main'], () =>
+  handleTrusted('hooks:status', ['main'], (_role) =>
     ctx.hookManager.getStatus(ctx.pipeCollector.getStats())
   );
-  handleTrusted('hooks:install', ['main'], (target: 'codex' | 'agy' | 'both') => {
+  handleTrusted('hooks:install', ['main'], (_role, target: 'codex' | 'agy' | 'both') => {
     if (target === 'codex' || target === 'both') ctx.hookManager.installCodexHooks();
     if (target === 'agy' || target === 'both') ctx.hookManager.installAgyHooks();
     return ctx.hookManager.getStatus(ctx.pipeCollector.getStats());
   });
-  handleTrusted('hooks:uninstall', ['main'], (target: 'codex' | 'agy' | 'both') => {
+  handleTrusted('hooks:uninstall', ['main'], (_role, target: 'codex' | 'agy' | 'both') => {
     if (target === 'codex' || target === 'both') ctx.hookManager.uninstallCodexHooks();
     if (target === 'agy' || target === 'both') ctx.hookManager.uninstallAgyHooks();
     return ctx.hookManager.getStatus(ctx.pipeCollector.getStats());
   });
-  handleTrusted('hooks:smoke-test', ['main'], (agent: 'codex' | 'agy', eventName: string) => {
+  handleTrusted('hooks:smoke-test', ['main'], (_role, agent: 'codex' | 'agy', eventName: string) => {
     const settings = ctx.store.getSettings();
     const cwd = settings.activeProjectDir || process.cwd();
     return ctx.hookManager.runForwarderSmokeTest(agent, eventName, {
@@ -425,28 +540,28 @@ export function registerIpcHandlers(ctx: IpcContext): void {
     });
   });
 
-  handleTrusted('cli:status', ['main', 'command'], () => ctx.agyCli.getCliStatus(true));
-  handleTrusted('cli:start-agy', ['main', 'command'], (opts: AgyStartOptions) =>
+  handleTrusted('cli:status', ['main', 'command'], (_role) => ctx.agyCli.getCliStatus(true));
+  handleTrusted('cli:start-agy', ['main', 'command'], (_role, opts: AgyStartOptions) =>
     ctx.agyCli.startAgyRun(opts)
   );
-  handleTrusted('cli:start-codex', ['main', 'command'], (opts: CodexQuickRunOptions) =>
+  handleTrusted('cli:start-codex', ['main', 'command'], (_role, opts: CodexQuickRunOptions) =>
     ctx.agyCli.startCodexRun(opts)
   );
-  handleTrusted('cli:cancel', ['main', 'command'], (sessionKey: string) =>
+  handleTrusted('cli:cancel', ['main', 'command'], (_role, sessionKey: string) =>
     ctx.agyCli.cancelRun(sessionKey)
   );
 
-  handleTrusted('widgets:list', ['main'], () => ctx.widgetService.listWidgets());
-  handleTrusted('widgets:install', ['main'], (manifest: unknown, htmlContent: string) =>
+  handleTrusted('widgets:list', ['main'], (_role) => ctx.widgetService.listWidgets());
+  handleTrusted('widgets:install', ['main'], (_role, manifest: unknown, htmlContent: string) =>
     ctx.widgetService.installWidget(manifest, htmlContent)
   );
-  handleTrusted('widgets:remove', ['main'], (widgetId: string) =>
+  handleTrusted('widgets:remove', ['main'], (_role, widgetId: string) =>
     ctx.widgetService.removeWidget(widgetId)
   );
-  handleTrusted('widgets:build-gen-prompt', ['main'], (requirement: string) =>
+  handleTrusted('widgets:build-gen-prompt', ['main'], (_role, requirement: string) =>
     ctx.widgetService.buildAgyWidgetGenPrompt(requirement)
   );
-  handleTrusted('notify:simple', ['main'], (title: string, body: string) => {
+  handleTrusted('notify:simple', ['main', 'hud'], (_role, title: string, body: string) => {
     ctx.notificationService.notifySimple(title, body, ctx.radar.getSnapshot().focus.soundEnabled);
   });
 }
