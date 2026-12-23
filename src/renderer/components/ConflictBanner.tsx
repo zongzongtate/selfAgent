@@ -28,29 +28,29 @@ export const ConflictBanner: React.FC<{ conflicts: ConflictAlert[] }> = ({ confl
   };
 
   return (
-    <div className="px-3 pt-2 space-y-2">
+    <div className="px-3 pt-2 space-y-2 max-h-[45vh] overflow-auto text-sm text-[var(--text-primary)]">
       {conflicts.map((c) => (
         <div
           key={c.id}
-          className={`rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+          className={`rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 ${
             c.severity === 'high'
-              ? 'bg-red-500/12 border-red-500/45 text-red-200'
-              : 'bg-amber-500/12 border-amber-500/45 text-amber-200'
+              ? 'pill-red'
+              : 'pill-amber'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
+          <div className="flex items-start gap-2.5 min-w-0 flex-[1_1_24rem] [overflow-wrap:anywhere]">
+            <AlertTriangle className="size-5 mt-0.5 shrink-0" />
             <div className="min-w-0">
               <div className="font-semibold flex items-center gap-2 flex-wrap">
-                <span>多 Agent 工作区冲突预警</span>
-                <span className="font-mono-num px-1.5 py-0.5 rounded bg-black/30 text-[11px]">
+                <span className="text-base font-bold">多 Agent 工作区冲突预警</span>
+                <span className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-primary)]">
                   {c.project} {c.branch ? `· ${c.branch}` : ''}
                 </span>
-                <span className="text-[11px] opacity-85">
+                <span className="text-xs">
                   ({c.agents.map((a) => a.agent.toUpperCase()).join(' + ')})
                 </span>
               </div>
-              <div className="text-[11px] opacity-80 truncate mt-0.5">
+              <div className="mt-1 select-text">
                 {c.overlappingFiles.length > 0
                   ? `重叠触碰文件：${c.overlappingFiles.slice(0, 4).join(', ')}`
                   : `同仓库并行活动中${c.gitDirtyFiles.length > 0 ? ` · 当前未提交变更 ${c.gitDirtyFiles.length} 个文件` : ''}`}
@@ -58,10 +58,10 @@ export const ConflictBanner: React.FC<{ conflicts: ConflictAlert[] }> = ({ confl
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => handleViewDiff(c.cwd)}
-              className="px-2.5 py-1 rounded-lg bg-black/30 hover:bg-black/50 border border-white/15 flex items-center gap-1 cursor-pointer"
+              className="btn-secondary px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
             >
               <GitBranch className="w-3.5 h-3.5" />
               查看变更
@@ -69,7 +69,7 @@ export const ConflictBanner: React.FC<{ conflicts: ConflictAlert[] }> = ({ confl
             <button
               disabled={creating === c.id}
               onClick={() => handleCreateWorktree(c)}
-              className="px-2.5 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-amber-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              className="btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer disabled:cursor-wait"
             >
               <FolderGit2 className="w-3.5 h-3.5" />
               {creating === c.id ? '创建中...' : '建独立 Worktree'}
@@ -79,17 +79,18 @@ export const ConflictBanner: React.FC<{ conflicts: ConflictAlert[] }> = ({ confl
       ))}
 
       {diffOutput && (
-        <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2.5 text-xs">
+        <div className="surface-card rounded-lg p-2.5">
           <div className="flex items-center justify-between mb-1.5 text-[var(--text-secondary)]">
-            <span className="font-mono-num truncate">git status & diff ({diffOutput.cwd})</span>
+            <span title={diffOutput.cwd} className="font-mono-num truncate">git status & diff ({diffOutput.cwd})</span>
             <button
               onClick={() => setDiffOutput(null)}
-              className="p-0.5 hover:text-white cursor-pointer"
+              title="关闭变更预览"
+              className="btn-ghost p-1.5 rounded-lg cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
-          <pre className="font-mono-num text-[11px] max-h-40 overflow-auto whitespace-pre-wrap text-[var(--text-primary)] bg-black/30 rounded-lg p-2">
+          <pre className="font-mono-num text-sm max-h-40 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] select-text leading-relaxed text-[var(--text-primary)] bg-[var(--bg-canvas)] rounded-lg p-2">
             {diffOutput.text}
           </pre>
         </div>

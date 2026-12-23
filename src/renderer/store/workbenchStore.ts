@@ -203,6 +203,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     for (const [k, v] of Object.entries(theme.vars)) {
       root.style.setProperty(k, v);
     }
+    const fontScale = get().settings?.fontScale || 'normal';
+    root.setAttribute('data-font-scale', fontScale);
   },
 
   setActiveNavTab: (tab) => set({ activeNavTab: tab }),
@@ -224,7 +226,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     set({
       ready: true,
       userdataDir: data.userdataDir,
-      settings: { uiMode: 'simple', ...data.settings },
+      settings: { uiMode: 'simple', fontScale: 'normal', ...data.settings },
       themes: data.themes,
       layouts: data.layouts,
       activeLayoutName: data.activeLayoutName,
@@ -246,7 +248,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   updateSettings: async (patch) => {
     const updated = await window.workbench.saveSettings(patch);
     set({ settings: updated });
-    if (patch.themeId) get().applyTheme(patch.themeId);
+    if (patch.themeId || patch.fontScale) {
+      get().applyTheme(updated.themeId);
+    }
   },
 
   saveThemes: async (themes) => {

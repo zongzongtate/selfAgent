@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   FolderOpen,
+  Palette,
   Plug,
   RefreshCw,
   ShieldCheck,
@@ -51,75 +53,141 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl max-h-[86vh] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl flex flex-col overflow-hidden text-xs">
+    <div className="fixed inset-0 z-50 bg-[var(--bg-canvas)]/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="surface-panel w-full max-w-3xl max-h-[90vh] rounded-2xl flex flex-col overflow-hidden text-sm text-[var(--text-primary)]">
         <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between">
-          <div className="flex items-center gap-2 font-semibold text-sm">
+          <div id="settings-title" className="flex items-center gap-2 font-bold text-base">
             <Sliders className="w-4 h-4 text-[var(--accent)]" />
-            <span>DIY 工作台设置 · Hooks 与 CLI 联调</span>
+            <span>工作台设置</span>
           </div>
           <button
             onClick={() => setSettingsModalOpen(false)}
-            className="p-1 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+            title="关闭设置"
+            className="btn-ghost p-1.5 rounded-lg cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-auto p-4 space-y-5">
+        <div className="flex-1 min-h-0 overflow-auto p-5 space-y-5">
+          <section className="space-y-3 border-b border-[var(--border-subtle)] pb-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <Palette className="size-4 text-[var(--accent)]" />
+                主题与字号
+              </h3>
+              <div role="group" aria-label="字号" className="flex items-center gap-1.5">
+                <span className="text-[var(--text-secondary)] mr-1">字号</span>
+                {(['normal', 'large'] as const).map((fontScale) => {
+                  const selected = (settings.fontScale ?? 'normal') === fontScale;
+                  return (
+                    <button
+                      key={fontScale}
+                      aria-pressed={selected}
+                      onClick={() => void updateSettings({ fontScale })}
+                      className={`flex items-center gap-1.5 h-9 rounded-lg px-3 text-sm cursor-pointer ${
+                        selected ? 'btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95' : 'btn-secondary'
+                      }`}
+                    >
+                      <span aria-hidden="true" className={fontScale === 'large' ? 'text-base font-bold' : 'text-sm'}>Aa</span>
+                      {fontScale === 'large' ? '舒适大字' : '标准'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div role="group" aria-label="主题预设" className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {themes.map((theme) => {
+                const selected = theme.id === settings.themeId;
+                return (
+                  <button
+                    key={theme.id}
+                    title={theme.name}
+                    aria-pressed={selected}
+                    onClick={() => void updateSettings({ themeId: theme.id })}
+                    className={`min-w-0 rounded-lg border-2 p-2 text-left cursor-pointer transition-colors ${
+                      selected
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={theme.vars as React.CSSProperties}
+                      className="flex items-center gap-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2.5"
+                    >
+                      <span className="rounded bg-[var(--bg-surface)] px-2 py-1 font-bold text-base text-[var(--text-primary)]">Aa</span>
+                      <span className="flex-1 space-y-1.5">
+                        <span className="block h-1.5 w-4/5 rounded-full bg-[var(--text-primary)]" />
+                        <span className="block h-1.5 w-3/5 rounded-full bg-[var(--text-muted)]" />
+                      </span>
+                      <span className="size-6 rounded-md bg-[var(--accent)]" />
+                    </span>
+                    <span className="flex items-center justify-between gap-1 px-1 pt-2 font-semibold [overflow-wrap:anywhere]">
+                      {theme.name.split(' (')[0]}
+                      {selected && <Check className="size-4 shrink-0" strokeWidth={3} />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Section 1: CLI Status */}
           <section className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-sm flex items-center gap-1.5">
-                <Terminal className="w-4 h-4 text-sky-400" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-base flex items-center gap-1.5">
+                <Terminal className="w-4 h-4 text-[var(--pill-sky-text)]" />
                 AGY CLI & Codex CLI 状态
               </h3>
               <button
                 onClick={() => void refreshCliStatus()}
-                className="px-2 py-1 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] flex items-center gap-1 cursor-pointer"
+                className="px-2 py-1 rounded-lg btn-secondary flex items-center gap-1 cursor-pointer"
               >
-                <RefreshCw className="w-3 h-3" /> 重新检测
+                <RefreshCw className="size-3.5" /> 重新检测
               </button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1.5">
+              <div className="surface-card rounded-lg p-3 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold">AGY CLI</span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
                       cliStatus.installed
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-amber-500/20 text-amber-300'
+                        ? 'pill-emerald'
+                        : 'pill-amber'
                     }`}
                   >
                     {cliStatus.installed ? `已就绪 ${cliStatus.version || ''}` : '未检测到'}
                   </span>
                 </div>
                 <input
+                  aria-label="AGY CLI 路径"
                   value={settings.agyCliPath}
                   onChange={(e) => void updateSettings({ agyCliPath: e.target.value })}
-                  className="w-full font-mono-num text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5"
+                  className="input-field min-w-0 rounded-lg text-sm w-full font-mono-num px-2.5 py-1.5"
                 />
               </div>
 
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-1.5">
+              <div className="surface-card rounded-lg p-3 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold">Codex CLI</span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
                       cliStatus.codexInstalled
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-amber-500/20 text-amber-300'
+                        ? 'pill-emerald'
+                        : 'pill-amber'
                     }`}
                   >
                     {cliStatus.codexInstalled ? `已就绪 ${cliStatus.codexVersion || ''}` : '未检测到'}
                   </span>
                 </div>
                 <input
+                  aria-label="Codex CLI 路径"
                   value={settings.codexCliPath}
                   onChange={(e) => void updateSettings({ codexCliPath: e.target.value })}
-                  className="w-full font-mono-num text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5"
+                  className="input-field min-w-0 rounded-lg text-sm w-full font-mono-num px-2.5 py-1.5"
                 />
               </div>
             </div>
@@ -127,30 +195,46 @@ export const SettingsModal: React.FC = () => {
 
           {/* Section 2: Hooks P0 */}
           <section className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-sm flex items-center gap-1.5">
-                <Plug className="w-4 h-4 text-amber-400" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-base flex items-center gap-1.5">
+                <Plug className="w-4 h-4 text-[var(--pill-amber-text)]" />
                 Codex & AGY 官方 Hooks 实时雷达通道
               </h3>
               <button
                 disabled={testing}
                 onClick={runP0Smoke}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 cursor-pointer disabled:opacity-50"
+                className="px-2.5 py-1 rounded-lg btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 cursor-pointer disabled:cursor-wait"
               >
                 {testing ? '测试中...' : '一键测试监听连通'}
               </button>
             </div>
 
             {hookStatus && (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2">
-                <div className="grid grid-cols-2 gap-2 font-mono-num text-[11px]">
-                  <div>Named Pipe：{hookStatus.pipeListening ? '🟢 监听中' : '🔴 未监听'}</div>
-                  <div>累计收到事件：{hookStatus.eventsReceived}</div>
-                  <div>Codex Hooks：{hookStatus.codexInstalled ? '🟢 已接入' : '⚪ 未接入'}</div>
-                  <div>AGY Hooks：{hookStatus.agyInstalled ? '🟢 已接入' : '⚪ 未接入'}</div>
+              <div className="surface-card rounded-lg p-3 space-y-2">
+                <div className="grid sm:grid-cols-2 gap-y-2 gap-x-6 text-[var(--text-secondary)]">
+                  <div className="flex items-center justify-between">
+                    Named Pipe
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${hookStatus.pipeListening ? 'pill-emerald' : 'pill-red'}`}>
+                      {hookStatus.pipeListening ? '监听中' : '未监听'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    累计收到事件 <span className="font-mono-num font-bold">{hookStatus.eventsReceived}</span>
+                  </div>
+                  {(['codex', 'agy'] as const).map((agent) => {
+                    const connected = agent === 'codex' ? hookStatus.codexInstalled : hookStatus.agyInstalled;
+                    return (
+                      <div key={agent} className="flex items-center justify-between">
+                        {agent === 'codex' ? 'Codex' : 'AGY'} Hooks
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${connected ? 'pill-emerald' : 'pill-neutral'}`}>
+                          {connected ? '已接入' : '未接入'}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-300">
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                <div className={`flex items-start gap-2 rounded-lg p-2 ${hookStatus.codexNotifyPreserved ? 'pill-emerald' : 'pill-amber'}`}>
+                  <ShieldCheck className="size-4 mt-0.5 shrink-0" />
                   <span>
                     原有 Codex config.toml notify 保护状态：
                     {hookStatus.codexNotifyPreserved ? '完好未改动' : '请检查'}；Hook 断连自动 150ms 内返回 {'{}'} 不阻塞代理。
@@ -159,19 +243,19 @@ export const SettingsModal: React.FC = () => {
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     onClick={() => void installHooks('both')}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg btn-secondary cursor-pointer"
                   >
                     一键接入 Codex + AGY Hooks
                   </button>
                   <button
                     onClick={() => void uninstallHooks('both')}
-                    className="px-2.5 py-1 rounded-lg bg-red-500/15 border border-red-500/35 text-red-200 hover:bg-red-500/25 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg pill-red font-semibold hover:underline cursor-pointer"
                   >
                     一键卸载 SelfTool Hooks
                   </button>
                 </div>
                 {smokeLog && (
-                  <pre className="font-mono-num text-[11px] bg-black/35 rounded-lg p-2 text-emerald-300 whitespace-pre-wrap">
+                  <pre className="font-mono-num text-sm bg-[var(--bg-canvas)] rounded-lg p-3 text-[var(--text-primary)] whitespace-pre-wrap [overflow-wrap:anywhere]">
                     {smokeLog}
                   </pre>
                 )}
@@ -179,28 +263,16 @@ export const SettingsModal: React.FC = () => {
             )}
           </section>
 
-          {/* Section 3: DIY Theme, HUD, Hotkeys, LAN Hub */}
+          {/* HUD, hotkeys and LAN hub */}
           <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2">
-              <div className="font-semibold">主题与贴边 HUD</div>
-              <div className="space-y-1.5">
-                <label className="block text-[11px] text-[var(--text-secondary)]">主题预设</label>
-                <select
-                  value={settings.themeId}
-                  onChange={(e) => void updateSettings({ themeId: e.target.value })}
-                  className="w-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-1.5"
-                >
-                  {themes.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div className="surface-card rounded-lg p-3 space-y-2">
+              <h3 className="font-bold text-base">贴边 HUD</h3>
               <div className="flex items-center justify-between pt-1">
                 <span>启用贴边迷你 HUD</span>
                 <input
                   type="checkbox"
+                  aria-label="启用贴边迷你 HUD"
+                  className="size-4 accent-[var(--accent)] cursor-pointer"
                   checked={settings.hudEnabled}
                   onChange={(e) => void updateSettings({ hudEnabled: e.target.checked })}
                 />
@@ -208,11 +280,12 @@ export const SettingsModal: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span>HUD 停靠边缘</span>
                 <select
+                  aria-label="HUD 停靠边缘"
                   value={settings.hudEdge}
                   onChange={(e) =>
                     void updateSettings({ hudEdge: e.target.value as 'left' | 'right' })
                   }
-                  className="bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded px-2 py-0.5"
+                  className="input-field min-w-0 rounded-lg text-sm px-2.5 py-1.5"
                 >
                   <option value="right">屏幕右侧</option>
                   <option value="left">屏幕左侧</option>
@@ -220,36 +293,40 @@ export const SettingsModal: React.FC = () => {
               </div>
             </div>
 
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2">
-              <div className="font-semibold">全局快捷键 & 局域网设备扩展</div>
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <label className="text-[var(--text-secondary)]">AGY 命令栏</label>
+            <div className="surface-card rounded-lg p-3 space-y-2">
+              <h3 className="font-bold text-base">全局快捷键与局域网设备</h3>
+              <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+                <label htmlFor="command-shortcut" className="text-[var(--text-secondary)]">AGY 命令栏</label>
                 <input
+                  id="command-shortcut"
                   value={settings.shortcuts.toggleCommandBar}
                   onChange={(e) =>
                     void updateSettings({
                       shortcuts: { ...settings.shortcuts, toggleCommandBar: e.target.value },
                     })
                   }
-                  className="font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded px-2 py-0.5"
+                  className="input-field min-w-0 rounded-lg text-sm font-mono-num px-2.5 py-1.5"
                 />
-                <label className="text-[var(--text-secondary)]">主工作台呼出</label>
+                <label htmlFor="main-shortcut" className="text-[var(--text-secondary)]">主工作台呼出</label>
                 <input
+                  id="main-shortcut"
                   value={settings.shortcuts.toggleMain}
                   onChange={(e) =>
                     void updateSettings({
                       shortcuts: { ...settings.shortcuts, toggleMain: e.target.value },
                     })
                   }
-                  className="font-mono-num bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded px-2 py-0.5"
+                  className="input-field min-w-0 rounded-lg text-sm font-mono-num px-2.5 py-1.5"
                 />
               </div>
 
               <div className="pt-1 border-t border-[var(--border-subtle)] space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px]">接入局域网设备节点 HTTP API</span>
+                  <span>接入局域网设备节点 HTTP API</span>
                   <input
                     type="checkbox"
+                    aria-label="接入局域网设备节点 HTTP API"
+                    className="size-4 accent-[var(--accent)] cursor-pointer"
                     checked={settings.lanHub.enabled}
                     onChange={(e) =>
                       void updateSettings({
@@ -260,34 +337,35 @@ export const SettingsModal: React.FC = () => {
                 </div>
                 <input
                   placeholder="http://192.168.x.x:port/api/devices"
+                  aria-label="局域网设备 API 地址"
                   value={settings.lanHub.endpointUrl}
                   onChange={(e) =>
                     void updateSettings({
                       lanHub: { ...settings.lanHub, endpointUrl: e.target.value },
                     })
                   }
-                  className="w-full font-mono-num text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded px-2 py-1"
+                  className="input-field w-full font-mono-num text-sm rounded-lg px-2.5 py-1.5"
                 />
               </div>
             </div>
           </section>
 
           {/* Section 4: userdata DIY folder */}
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 flex items-center justify-between">
-            <div>
-              <div className="font-semibold flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+          <div className="surface-card rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-base font-bold flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--pill-emerald-text)]" />
                 DIY 个人数据与扩展目录（userdata）
               </div>
-              <div className="font-mono-num text-[11px] text-[var(--text-secondary)] mt-0.5">
+              <div className="font-mono-num text-sm text-[var(--text-secondary)] mt-1 [overflow-wrap:anywhere] select-text">
                 {userdataDir}
               </div>
             </div>
             <button
               onClick={() => void window.workbench.openPathInExplorer(userdataDir)}
-              className="px-3 py-1.5 rounded-lg bg-[var(--bg-hover)] border border-[var(--border-strong)] flex items-center gap-1.5 cursor-pointer"
+              className="btn-secondary px-3 py-1.5 rounded-lg flex items-center gap-1.5 cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+              <FolderOpen className="w-3.5 h-3.5 text-[var(--pill-amber-text)]" />
               打开目录
             </button>
           </div>

@@ -139,6 +139,9 @@ export interface WorkbenchApi {
   onHudDataUpdated: (
     cb: (data: { sshHosts: SshHostProfile[]; snippets: ClipboardSnippet[] }) => void
   ) => () => void;
+  onThemeUpdated: (
+    cb: (data: { theme: ThemeTokens; fontScale: 'normal' | 'large' }) => void
+  ) => () => void;
 }
 
 function subscribe<T>(channel: string, cb: (data: T) => void): () => void {
@@ -215,6 +218,7 @@ const api: WorkbenchApi = {
   onAgyStream: (cb) => subscribe('push:agy-stream', cb),
   onDiyWidgetsReloaded: (cb) => subscribe('push:diy-widgets-reloaded', cb),
   onHudDataUpdated: (cb) => subscribe('push:hud-data-updated', cb),
+  onThemeUpdated: (cb) => subscribe('push:theme-updated', cb),
 };
 
 contextBridge.exposeInMainWorld('workbench', api);

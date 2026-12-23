@@ -379,6 +379,7 @@ export interface ThemeTokens {
 
 export interface WorkbenchSettings {
   uiMode?: 'simple' | 'grid';
+  fontScale?: 'normal' | 'large';
   activeProject: string;
   activeProjectDir: string;
   themeId: string;

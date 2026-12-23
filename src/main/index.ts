@@ -567,6 +567,14 @@ if (!gotLock) {
       broadcastHudQuickData,
       onSettingsUpdated: (updated) => {
         registerShortcuts(updated);
+        const themes = store.getThemes();
+        const activeTheme = themes.find((t) => t.id === updated.themeId) || themes[0];
+        if (activeTheme) {
+          broadcastToAll('push:theme-updated', {
+            theme: activeTheme,
+            fontScale: updated.fontScale || 'normal',
+          });
+        }
         if (hudWindow) {
           if (updated.hudEnabled) {
             hudWindow.showInactive();

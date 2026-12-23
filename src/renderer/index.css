@@ -3,25 +3,55 @@
 @import "react-resizable/css/styles.css";
 
 :root {
-  --bg-canvas: #0b0e14;
-  --bg-surface: #121722;
-  --bg-elevated: #182030;
-  --bg-hover: #202b40;
-  --border-subtle: #232f45;
-  --border-strong: #334566;
-  --text-primary: #eef2f8;
-  --text-secondary: #9fb0c9;
-  --text-muted: #677894;
-  --accent: #f59e0b;
-  --accent-soft: rgba(245, 158, 11, 0.22);
-  --ok: #10b981;
-  --warn: #f59e0b;
-  --danger: #ef4444;
+  --bg-canvas: #0d111a;
+  --bg-surface: #141b29;
+  --bg-elevated: #1c2538;
+  --bg-input: #0f1624;
+  --bg-hover: #26334d;
+  --border-subtle: #2d3c59;
+  --border-strong: #475e87;
+  --text-primary: #f8fafc;
+  --text-secondary: #d1dced;
+  --text-muted: #9bb0cc;
+  --accent: #fbbf24;
+  --accent-hover: #fcd34d;
+  --accent-ink: #0c1017;
+  --accent-soft: rgba(251, 191, 36, 0.22);
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --danger: #f87171;
   --info: #38bdf8;
+  --pill-amber-bg: rgba(245, 158, 11, 0.2);
+  --pill-amber-border: rgba(251, 191, 36, 0.52);
+  --pill-amber-text: #fde68a;
+  --pill-emerald-bg: rgba(16, 185, 129, 0.2);
+  --pill-emerald-border: rgba(52, 211, 153, 0.52);
+  --pill-emerald-text: #a7f3d0;
+  --pill-sky-bg: rgba(56, 189, 248, 0.2);
+  --pill-sky-border: rgba(56, 189, 248, 0.52);
+  --pill-sky-text: #bae6fd;
+  --pill-red-bg: rgba(239, 68, 68, 0.22);
+  --pill-red-border: rgba(248, 113, 113, 0.58);
+  --pill-red-text: #fecaca;
+  --pill-violet-bg: rgba(167, 139, 250, 0.22);
+  --pill-violet-border: rgba(167, 139, 250, 0.52);
+  --pill-violet-text: #ddd6fe;
+  --pill-neutral-bg: rgba(148, 163, 184, 0.16);
+  --pill-neutral-border: rgba(148, 163, 184, 0.35);
+  --pill-neutral-text: #e2e8f0;
+  --card-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.65);
 }
 
 * {
   box-sizing: border-box;
+}
+
+html {
+  font-size: 16px;
+}
+
+html[data-font-scale="large"] {
+  font-size: 18px;
 }
 
 html,
@@ -30,11 +60,14 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
+  line-height: 1.5;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
 }
 
 .font-mono-num {
-  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -46,10 +79,121 @@ body,
   -webkit-app-region: no-drag;
 }
 
+/* Semantic high-contrast surface & form controls (work in BOTH dark and light themes) */
+.surface-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--card-shadow);
+}
+
+.surface-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+
+.surface-card:hover {
+  border-color: var(--border-strong);
+}
+
+.input-field {
+  background: var(--bg-input);
+  border: 1.5px solid var(--border-subtle);
+  color: var(--text-primary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input-field::placeholder {
+  color: var(--text-muted);
+}
+
+.input-field:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+  border: 1px solid transparent;
+  transition: filter 0.15s ease, transform 0.1s ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-secondary {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  font-weight: 600;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* High-contrast semantic pills */
+.pill-amber {
+  background: var(--pill-amber-bg);
+  border: 1px solid var(--pill-amber-border);
+  color: var(--pill-amber-text);
+}
+
+.pill-emerald {
+  background: var(--pill-emerald-bg);
+  border: 1px solid var(--pill-emerald-border);
+  color: var(--pill-emerald-text);
+}
+
+.pill-sky {
+  background: var(--pill-sky-bg);
+  border: 1px solid var(--pill-sky-border);
+  color: var(--pill-sky-text);
+}
+
+.pill-red {
+  background: var(--pill-red-bg);
+  border: 1px solid var(--pill-red-border);
+  color: var(--pill-red-text);
+}
+
+.pill-violet {
+  background: var(--pill-violet-bg);
+  border: 1px solid var(--pill-violet-border);
+  color: var(--pill-violet-text);
+}
+
+.pill-neutral {
+  background: var(--pill-neutral-bg);
+  border: 1px solid var(--pill-neutral-border);
+  color: var(--pill-neutral-text);
+}
+
 /* Custom sleek scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -65,9 +209,9 @@ body,
 /* React Grid Layout polish */
 .react-grid-item.react-grid-placeholder {
   background: var(--accent-soft) !important;
-  border: 1px dashed var(--accent) !important;
-  border-radius: 12px;
-  opacity: 0.9 !important;
+  border: 1.5px dashed var(--accent) !important;
+  border-radius: 16px;
+  opacity: 0.95 !important;
 }
 
 .react-resizable-handle::after {
@@ -78,11 +222,12 @@ body,
 .widget-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: 16px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   height: 100%;
+  box-shadow: var(--card-shadow);
   transition: border-color 0.15s ease;
 }
 
@@ -94,7 +239,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   user-select: none;
@@ -105,5 +250,5 @@ body,
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
 }

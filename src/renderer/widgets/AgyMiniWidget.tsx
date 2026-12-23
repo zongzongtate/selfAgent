@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { buildAgyPromptWithAttachments } from '../../shared/templates';
 import type { AgyMode } from '../../shared/types';
+import { AgyEventRow } from '../components/AgyCommandBar';
 import { useWorkbenchStore, workbenchBus } from '../store/workbenchStore';
 
 const AGY_SESSION_KEY = 'docked-agy-mini:agy';
@@ -66,26 +67,26 @@ export const AgyMiniWidget: React.FC = () => {
   const totalRedacted = agyAttachments.reduce((sum, a) => sum + (a.redactedCount || 0), 0);
 
   return (
-    <div className="h-full flex flex-col gap-2 text-xs">
+    <div className="h-full flex flex-col gap-2.5 overflow-auto text-sm text-[var(--text-primary)]">
       {/* Engine & Mode row */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             onClick={() => setEngine('agy')}
-            className={`px-2 py-0.5 rounded-md text-[11px] cursor-pointer ${
-              engine === 'agy'
-                ? 'bg-sky-500/25 text-sky-200 border border-sky-500/50 font-semibold'
-                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+            aria-pressed={engine === 'agy'}
+            title={cliStatus.installed ? 'AGY CLI 已就绪' : '未检测到 AGY CLI'}
+            className={`px-2 py-1.5 rounded-lg text-sm font-semibold cursor-pointer ${
+              engine === 'agy' ? 'pill-sky' : 'btn-ghost'
             }`}
           >
             AGY CLI {cliStatus.installed ? '●' : '○'}
           </button>
           <button
             onClick={() => setEngine('codex')}
-            className={`px-2 py-0.5 rounded-md text-[11px] cursor-pointer ${
-              engine === 'codex'
-                ? 'bg-violet-500/25 text-violet-200 border border-violet-500/50 font-semibold'
-                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+            aria-pressed={engine === 'codex'}
+            title={cliStatus.codexInstalled ? 'Codex CLI 已就绪' : '未检测到 Codex CLI'}
+            className={`px-2 py-1.5 rounded-lg text-sm font-semibold cursor-pointer ${
+              engine === 'codex' ? 'pill-violet' : 'btn-ghost'
             }`}
           >
             Codex (无痕) {cliStatus.codexInstalled ? '●' : '○'}
@@ -95,9 +96,10 @@ export const AgyMiniWidget: React.FC = () => {
         <div className="flex items-center gap-1.5">
           {engine === 'agy' && (
             <select
+              aria-label="AGY 运行模式"
               value={mode}
               onChange={(e) => setMode(e.target.value as AgyMode)}
-              className="bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded px-1.5 py-0.5 text-[11px]"
+              className="input-field min-w-0 rounded-lg text-sm px-2.5 py-1.5"
             >
               <option value="default">Default</option>
               <option value="plan">Plan</option>
@@ -111,68 +113,48 @@ export const AgyMiniWidget: React.FC = () => {
               clearAgySession(activeKey);
               clearAgyAttachments();
             }}
-            className="p-1 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="btn-ghost p-2 rounded-lg cursor-pointer"
           >
-            <RotateCcw className="w-3 h-3" />
+            <RotateCcw className="size-3.5" />
           </button>
         </div>
       </div>
 
       {/* Attached context pills */}
       {agyAttachments.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-auto shrink-0">
           {agyAttachments.map((a) => (
             <span
               key={a.id}
-              className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/35 text-sky-200 text-[10px] flex items-center gap-1"
+              className="max-w-full pl-2 pr-1 py-0.5 rounded-md pill-sky text-xs flex items-center gap-1"
             >
-              {a.label}
-              <button onClick={() => removeAgyAttachment(a.id)} className="cursor-pointer">
-                <X className="w-2.5 h-2.5" />
+              <span className="truncate" title={a.label}>{a.label}</span>
+              <button title={`移除${a.label}`} onClick={() => removeAgyAttachment(a.id)} className="btn-ghost rounded p-1 cursor-pointer">
+                <X className="size-3.5" />
               </button>
             </span>
           ))}
           {totalRedacted > 0 && (
-            <span className="text-[10px] text-emerald-400 flex items-center gap-0.5">
-              <ShieldAlert className="w-3 h-3" /> 已脱敏 {totalRedacted} 处
+            <span className="text-xs text-[var(--pill-emerald-text)] flex items-center gap-0.5">
+              <ShieldAlert className="size-3.5" /> 已脱敏 {totalRedacted} 处
             </span>
           )}
         </div>
       )}
 
       {/* Output area */}
-      <div className="flex-1 min-h-0 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-1.5 font-mono-num text-[11px] select-text">
+      <div className="flex-1 min-h-24 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 space-y-2 select-text">
         {!session || session.events.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-[var(--text-muted)] text-center gap-1">
-            <Sparkles className="w-4 h-4 text-amber-400 opacity-60" />
+          <div className="min-h-full flex flex-col items-center justify-center text-[var(--text-secondary)] text-center gap-1">
+            <Sparkles className="w-4 h-4 text-[var(--pill-amber-text)]" />
             <span>从便签 / 进程 / SSH / 剪贴板点 ✨ 可一键带入上下文</span>
-            <span className="text-[10px]">也可按 Alt+Space 在桌面任意处呼出全局命令栏</span>
+            <span className="text-xs text-[var(--text-muted)]">也可按 {settings?.shortcuts.toggleCommandBar || 'Alt+Space'} 在桌面任意处呼出全局命令栏</span>
           </div>
         ) : (
-          session.events.map((ev, i) => (
-            <div
-              key={i}
-              className={`rounded-lg px-2 py-1 border ${
-                ev.type === 'error' || ev.status === 'ERROR'
-                  ? 'bg-red-500/10 border-red-500/35 text-red-200'
-                  : ev.type === 'tool_call'
-                    ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
-                    : ev.type === 'result'
-                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-              }`}
-            >
-              <div className="text-[9px] uppercase opacity-65">
-                {ev.type}
-                {ev.toolName ? ` · ${ev.toolName}` : ''}
-                {ev.status ? ` [${ev.status}]` : ''}
-              </div>
-              {ev.text && <div className="whitespace-pre-wrap break-words">{ev.text}</div>}
-            </div>
-          ))
+          session.events.map((ev, i) => <AgyEventRow key={i} event={ev} />)
         )}
         {session?.running && (
-          <div className="flex items-center gap-1.5 text-amber-400">
+          <div className="flex items-center gap-1.5 text-[var(--pill-amber-text)]">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             <span>{engine.toUpperCase()} 执行中...</span>
           </div>
@@ -180,7 +162,7 @@ export const AgyMiniWidget: React.FC = () => {
       </div>
 
       {/* Prompt input */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-stretch gap-1.5">
         <input
           ref={inputRef}
           value={agyPromptDraft}
@@ -192,19 +174,21 @@ export const AgyMiniWidget: React.FC = () => {
             }
           }}
           placeholder={`向 ${engine.toUpperCase()} 下达指令（自动注入选中上下文）...`}
-          className="flex-1 bg-[var(--bg-canvas)] border border-[var(--border-subtle)] focus:border-[var(--accent)] rounded-lg px-2.5 py-1.5 outline-none"
+          className="input-field min-w-0 rounded-lg text-sm flex-1 px-2.5 py-1.5"
         />
         {session?.running ? (
           <button
             onClick={() => void window.workbench.cancelAgentRun(activeKey)}
-            className="px-2.5 py-1.5 rounded-lg bg-red-500/20 border border-red-500/40 text-red-200 cursor-pointer"
+            title="停止执行"
+            className="px-2.5 py-1.5 rounded-lg pill-red cursor-pointer"
           >
             <Square className="w-3.5 h-3.5" />
           </button>
         ) : (
           <button
             onClick={() => void handleRun()}
-            className="px-2.5 py-1.5 rounded-lg bg-[var(--accent)] text-slate-950 font-semibold cursor-pointer"
+            title="运行指令"
+            className="px-2.5 py-1.5 rounded-lg btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
           </button>

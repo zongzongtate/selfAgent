@@ -21,15 +21,24 @@ import type {
   RadarSnapshot,
   SshEnvTag,
   SshHostProfile,
+  ThemeTokens,
 } from '../../shared/types';
 
 type HudTab = 'radar' | 'ssh' | 'clipboard';
 
 const ENV_BADGE: Record<SshEnvTag, string> = {
-  DEV: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
-  TEST: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
-  PROD: 'bg-red-500/20 text-red-300 border-red-500/50',
+  DEV: 'pill-emerald',
+  TEST: 'pill-amber',
+  PROD: 'pill-red',
 };
+
+function applyTheme(theme: ThemeTokens | undefined, fontScale = 'normal') {
+  const root = document.documentElement;
+  for (const [key, value] of Object.entries(theme?.vars ?? {})) {
+    root.style.setProperty(key, value);
+  }
+  root.dataset.fontScale = fontScale;
+}
 
 export const EdgeHud: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
@@ -57,18 +66,24 @@ export const EdgeHud: React.FC = () => {
 
   useEffect(() => {
     void window.workbench.bootstrap().then((data) => {
+      const theme = data.themes.find((t) => t.id === data.settings.themeId) ?? data.themes[0];
+      applyTheme(theme, data.settings.fontScale);
       setRadar(data.radar);
       setSshHosts(data.sshHosts);
       setSnippets(data.snippets);
       setActiveProject(data.settings.activeProject);
       setActiveProjectDir(data.settings.activeProjectDir);
     });
+    const unsubTheme = window.workbench.onThemeUpdated(({ theme, fontScale }) =>
+      applyTheme(theme, fontScale)
+    );
     const unsubRadar = window.workbench.onRadarUpdated(setRadar);
     const unsubData = window.workbench.onHudDataUpdated((payload) => {
       setSshHosts(payload.sshHosts);
       setSnippets(payload.snippets);
     });
     return () => {
+      unsubTheme();
       unsubRadar();
       unsubData();
     };
@@ -153,85 +168,77 @@ export const EdgeHud: React.FC = () => {
   // -------------------------------------------------------------------------
   if (!expanded) {
     return (
-      <div className="w-full h-full p-1.5 select-none">
-        <div
-          className={`w-full h-full rounded-2xl border backdrop-blur-xl flex flex-col justify-between shadow-2xl overflow-hidden transition-colors ${
-            radar.counts.needsAttention > 0 || radar.conflicts.length > 0
-              ? 'bg-[#1d1015]/95 border-red-500/70'
-              : radar.counts.running > 0
-                ? 'bg-[#101724]/95 border-amber-500/60'
-                : 'bg-[#0e141f]/92 border-[#2d3e5e]/90'
-          }`}
-        >
+      <div className="w-full h-full p-[4px] select-none">
+        <div className="h-full rounded-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl flex flex-col overflow-hidden text-sm text-[var(--text-primary)]">
           {/* Draggable top grip */}
           <div
             title="按住这里可自由拖动悬浮窗"
-            className="drag-region px-2.5 py-1.5 bg-white/5 border-b border-white/10 flex items-center justify-between text-[10px] text-slate-300 cursor-move"
+            className="drag-region h-[30px] shrink-0 px-2.5 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] flex items-center justify-between cursor-move"
           >
-            <span className="flex items-center gap-1 font-semibold">
-              <GripHorizontal className="w-3.5 h-3.5 text-amber-400" />
+            <span className="flex items-center gap-1 font-bold text-base">
+              <GripHorizontal className="size-4 text-[var(--accent)]" />
               随身窗
             </span>
             <span
               className={`w-2 h-2 rounded-full ${
-                radar.counts.needsAttention > 0
-                  ? 'bg-red-500 animate-pulse'
+                radar.counts.needsAttention > 0 || radar.conflicts.length > 0
+                  ? 'bg-[var(--danger)] motion-safe:animate-pulse'
                   : radar.counts.running > 0
-                    ? 'bg-emerald-400 animate-pulse'
-                    : 'bg-slate-500'
+                    ? 'bg-[var(--ok)] motion-safe:animate-pulse'
+                    : 'bg-[var(--text-muted)]'
               }`}
             />
           </div>
 
           {/* Clickable live numbers */}
-          <div
+          <button
             onClick={() => openExpanded('radar')}
-            className="no-drag px-2.5 py-1 space-y-0.5 text-[11px] font-mono-num cursor-pointer hover:bg-white/5"
+            className="no-drag btn-ghost flex-1 px-2.5 grid grid-rows-3 items-center leading-tight tabular-nums cursor-pointer"
           >
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">AI 运行</span>
-              <span className="font-bold text-emerald-400">{radar.counts.running}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">待确认</span>
+            <span className="flex items-center justify-between">
+              <span>AI 运行</span>
+              <span className="font-bold text-[var(--pill-emerald-text)]">{radar.counts.running}</span>
+            </span>
+            <span className="flex items-center justify-between">
+              <span>待确认</span>
               <span
                 className={`font-bold ${
-                  radar.counts.needsAttention > 0 ? 'text-red-400' : 'text-slate-500'
+                  radar.counts.needsAttention > 0 ? 'text-[var(--pill-red-text)]' : 'text-[var(--text-primary)]'
                 }`}
               >
                 {radar.counts.needsAttention}
               </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">刚完成</span>
-              <span className="font-bold text-amber-400">{radar.counts.completedUnseen}</span>
-            </div>
-          </div>
+            </span>
+            <span className="flex items-center justify-between">
+              <span>刚完成</span>
+              <span className="font-bold text-[var(--pill-amber-text)]">{radar.counts.completedUnseen}</span>
+            </span>
+          </button>
 
           {/* 3 Instant Shortcut Buttons: Radar / SSH / Clipboard */}
-          <div className="no-drag grid grid-cols-3 border-t border-white/10 bg-black/25 text-[10px]">
+          <div className="no-drag grid grid-cols-3 h-[42px] shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] leading-tight font-semibold">
             <button
               onClick={() => openExpanded('radar')}
               title="展开 AI 实时雷达"
-              className="py-1.5 flex flex-col items-center justify-center gap-0.5 text-amber-300 hover:bg-white/10 cursor-pointer"
+              className="btn-ghost flex flex-col items-center justify-center cursor-pointer"
             >
-              <Activity className="w-3.5 h-3.5" />
+              <Activity className="size-3.5 text-[var(--warn)]" />
               <span>雷达</span>
             </button>
             <button
               onClick={() => openExpanded('ssh')}
               title="快捷连 SSH"
-              className="py-1.5 flex flex-col items-center justify-center gap-0.5 text-sky-300 hover:bg-white/10 border-x border-white/10 cursor-pointer"
+              className="btn-ghost flex flex-col items-center justify-center cursor-pointer"
             >
-              <Server className="w-3.5 h-3.5" />
+              <Server className="size-3.5 text-[var(--info)]" />
               <span>SSH</span>
             </button>
             <button
               onClick={() => openExpanded('clipboard')}
               title="一键复制常用剪贴板"
-              className="py-1.5 flex flex-col items-center justify-center gap-0.5 text-emerald-300 hover:bg-white/10 cursor-pointer"
+              className="btn-ghost flex flex-col items-center justify-center cursor-pointer"
             >
-              <Clipboard className="w-3.5 h-3.5" />
+              <Clipboard className="size-3.5 text-[var(--ok)]" />
               <span>复制</span>
             </button>
           </div>
@@ -245,32 +252,32 @@ export const EdgeHud: React.FC = () => {
   // -------------------------------------------------------------------------
   return (
     <div className="w-full h-full p-1.5 select-none">
-      <div className="w-full h-full rounded-2xl border border-[#3a4f75] bg-[#0e141f]/97 backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden text-xs text-slate-100">
+      <div className="w-full h-full rounded-2xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl flex flex-col overflow-hidden text-sm text-[var(--text-primary)]">
         {/* Draggable Top Header */}
-        <div className="drag-region px-3 py-2 border-b border-[#25334d] bg-[#151e2e] flex items-center justify-between cursor-move">
-          <div className="flex items-center gap-1.5 font-semibold text-sm">
-            <GripHorizontal className="w-4 h-4 text-amber-400" />
+        <div className="drag-region px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between cursor-move">
+          <div className="flex items-center gap-1.5 font-bold text-base">
+            <GripHorizontal className="w-4 h-4 text-[var(--pill-amber-text)]" />
             <span>随身工具浮窗</span>
           </div>
           <div className="no-drag flex items-center gap-1">
             <button
               title="呼出 AGY 命令栏"
               onClick={() => void window.workbench.windowControl('toggle-command')}
-              className="p-1.5 rounded-lg hover:bg-white/10 text-sky-400 cursor-pointer"
+              className="btn-ghost p-1.5 rounded-lg cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
             </button>
             <button
               title="打开主工作台"
               onClick={() => void window.workbench.windowControl('show-main')}
-              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer"
+              className="btn-ghost p-1.5 rounded-lg cursor-pointer"
             >
               <Maximize2 className="w-3.5 h-3.5" />
             </button>
             <button
               title="收起成小浮标"
               onClick={collapse}
-              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 cursor-pointer"
+              className="btn-ghost p-1.5 rounded-lg cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -278,45 +285,42 @@ export const EdgeHud: React.FC = () => {
         </div>
 
         {/* Big Friendly 3-Tab Switcher */}
-        <div className="no-drag grid grid-cols-3 gap-1 p-2 bg-[#111826] border-b border-[#232f45]">
+        <div className="no-drag grid grid-cols-[1fr_1fr_1.2fr] gap-1 p-2 bg-[var(--bg-canvas)] border-b border-[var(--border-subtle)]">
           <button
             onClick={() => setTab('radar')}
-            className={`py-1.5 px-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              tab === 'radar'
-                ? 'bg-amber-500 text-slate-950'
-                : 'bg-[#1a2335] text-slate-300 hover:bg-[#222f46]'
+            aria-pressed={tab === 'radar'}
+            className={`py-1.5 rounded-lg flex items-center justify-center gap-1 cursor-pointer ${
+              tab === 'radar' ? 'btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95' : 'btn-secondary'
             }`}
           >
             <Activity className="w-3.5 h-3.5" />
-            雷达 ({radar.counts.total})
+            雷达 <span className="tabular-nums">{radar.counts.total}</span>
           </button>
           <button
             onClick={() => setTab('ssh')}
-            className={`py-1.5 px-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              tab === 'ssh'
-                ? 'bg-sky-400 text-slate-950'
-                : 'bg-[#1a2335] text-slate-300 hover:bg-[#222f46]'
+            aria-pressed={tab === 'ssh'}
+            className={`py-1.5 rounded-lg flex items-center justify-center gap-1 cursor-pointer ${
+              tab === 'ssh' ? 'btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95' : 'btn-secondary'
             }`}
           >
             <Server className="w-3.5 h-3.5" />
-            SSH ({sshHosts.length})
+            SSH <span className="tabular-nums">{sshHosts.length}</span>
           </button>
           <button
             onClick={() => setTab('clipboard')}
-            className={`py-1.5 px-2 rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              tab === 'clipboard'
-                ? 'bg-emerald-400 text-slate-950'
-                : 'bg-[#1a2335] text-slate-300 hover:bg-[#222f46]'
+            aria-pressed={tab === 'clipboard'}
+            className={`py-1.5 rounded-lg flex items-center justify-center gap-1 cursor-pointer ${
+              tab === 'clipboard' ? 'btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95' : 'btn-secondary'
             }`}
           >
             <Clipboard className="w-3.5 h-3.5" />
-            剪贴板 ({snippets.length})
+            剪贴板 <span className="tabular-nums">{snippets.length}</span>
           </button>
         </div>
 
         {hudNotice && (
-          <div className="px-3 py-1.5 bg-emerald-500/20 border-b border-emerald-500/40 text-emerald-200 text-[11px] font-medium">
-            ✓ {hudNotice}
+          <div role="status" className="px-3 py-1.5 pill-sky max-h-20 overflow-auto [overflow-wrap:anywhere] font-medium">
+            {hudNotice}
           </div>
         )}
 
@@ -325,16 +329,16 @@ export const EdgeHud: React.FC = () => {
           {tab === 'radar' && (
             <>
               {radar.conflicts.length > 0 && (
-                <div className="rounded-xl bg-red-500/15 border border-red-500/45 px-2.5 py-2 text-[11px] text-red-200">
+                <div className="rounded-lg pill-red px-2.5 py-2 font-semibold">
                   ⚠ 有 {radar.conflicts.length} 个项目正在被两个 AI 同时修改，请注意！
                 </div>
               )}
 
               {radar.runs.length === 0 ? (
-                <div className="h-44 flex flex-col items-center justify-center text-slate-400 text-center gap-1.5">
-                  <CheckCircle2 className="w-6 h-6 opacity-45 text-emerald-400" />
+                <div className="h-44 flex flex-col items-center justify-center text-[var(--text-secondary)] text-center gap-1.5">
+                  <CheckCircle2 className="w-6 h-6 text-[var(--pill-emerald-text)]" />
                   <span className="font-medium">当前没有 AI 在运行</span>
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-xs text-[var(--text-muted)]">
                     只显示正在跑和刚完成的任务，不留历史
                   </span>
                 </div>
@@ -342,37 +346,37 @@ export const EdgeHud: React.FC = () => {
                 radar.runs.map((r) => (
                   <div
                     key={r.id}
-                    className={`rounded-xl border px-3 py-2 ${
+                    className={`rounded-lg px-3 py-2 ${
                       r.status === 'needs_attention'
-                        ? 'bg-red-500/14 border-red-500/45'
+                        ? 'pill-red'
                         : r.status === 'completed_unseen'
-                          ? 'bg-emerald-500/12 border-emerald-500/40'
-                          : 'bg-[#172133] border-[#2b3c59]'
+                          ? 'pill-emerald'
+                          : 'surface-card'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         {r.status === 'needs_attention' ? (
-                          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                          <AlertCircle className="w-4 h-4 text-[var(--pill-red-text)] shrink-0" />
                         ) : r.status === 'completed_unseen' ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <CheckCircle2 className="w-4 h-4 text-[var(--pill-emerald-text)] shrink-0" />
                         ) : (
-                          <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                          <span className="size-2.5 rounded-full bg-[var(--warn)] motion-safe:animate-pulse shrink-0" />
                         )}
-                        <span className="font-semibold truncate">{r.title}</span>
+                        <span title={r.title} className="text-base font-bold truncate">{r.title}</span>
                       </div>
                       {r.status === 'completed_unseen' && (
                         <button
                           onClick={() => void window.workbench.dismissRadarRun(r.id).then(setRadar)}
-                          className="text-[11px] px-2 py-0.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold cursor-pointer shrink-0"
+                          className="text-sm px-2 py-0.5 rounded-lg btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 cursor-pointer shrink-0"
                         >
                           知道了
                         </button>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-1 flex items-center justify-between">
-                      <span className="truncate">{r.phase || r.lastTool || r.status}</span>
-                      <span className="font-mono-num uppercase text-[10px]">{r.agent}</span>
+                    <div className="text-[var(--text-secondary)] mt-1 flex items-center justify-between gap-2">
+                      <span className="[overflow-wrap:anywhere]">{r.phase || r.lastTool || r.status}</span>
+                      <span className="font-mono-num uppercase text-xs shrink-0">{r.agent}</span>
                     </div>
                   </div>
                 ))
@@ -383,12 +387,12 @@ export const EdgeHud: React.FC = () => {
           {tab === 'ssh' && (
             <>
               {sortedHosts.length === 0 ? (
-                <div className="h-44 flex flex-col items-center justify-center text-slate-400 gap-2 text-center">
-                  <Server className="w-6 h-6 opacity-45 text-sky-400" />
+                <div className="h-44 flex flex-col items-center justify-center text-[var(--text-secondary)] gap-2 text-center">
+                  <Server className="w-6 h-6 text-[var(--pill-sky-text)]" />
                   <span>还没有添加 SSH 服务器</span>
                   <button
                     onClick={() => void window.workbench.windowControl('show-main')}
-                    className="px-3 py-1.5 rounded-xl bg-sky-400 text-slate-950 font-semibold cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 cursor-pointer"
                   >
                     去主面板添加
                   </button>
@@ -397,26 +401,26 @@ export const EdgeHud: React.FC = () => {
                 sortedHosts.map((h) => (
                   <div
                     key={h.id}
-                    className="rounded-xl border border-[#2a3b58] bg-[#162031] p-2.5 space-y-2"
+                    className="surface-card rounded-lg p-2.5 space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${ENV_BADGE[h.env]}`}
+                            className={`px-1.5 py-0.5 rounded shrink-0 text-xs font-bold ${ENV_BADGE[h.env]}`}
                           >
                             {h.env === 'PROD' ? '线上' : h.env === 'TEST' ? '测试' : '开发'}
                           </span>
-                          <span className="font-semibold truncate">{h.alias}</span>
+                          <span title={h.alias} className="text-base font-bold truncate">{h.alias}</span>
                         </div>
-                        <div className="text-[10px] font-mono-num text-slate-400 truncate mt-0.5">
+                        <div className="font-mono-num text-[var(--text-secondary)] [overflow-wrap:anywhere] mt-0.5">
                           {h.user ? `${h.user}@` : ''}
                           {h.hostName}:{h.port || 22}
                         </div>
                       </div>
                       <button
                         onClick={() => void handleSshConnect(h)}
-                        className="px-2.5 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                        className="px-2.5 py-1.5 rounded-xl btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 font-bold flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         <Terminal className="w-3.5 h-3.5" />
                         连终端
@@ -428,7 +432,7 @@ export const EdgeHud: React.FC = () => {
                           <button
                             key={p.id}
                             onClick={() => void handleSshConnect(h, p.id)}
-                            className="px-2 py-1 rounded-lg bg-black/30 hover:bg-white/10 border border-white/10 text-[11px] cursor-pointer"
+                            className="btn-secondary px-2 py-1 rounded-lg [overflow-wrap:anywhere] cursor-pointer"
                           >
                             ⚡ {p.label}
                           </button>
@@ -444,18 +448,18 @@ export const EdgeHud: React.FC = () => {
           {tab === 'clipboard' && (
             <>
               <div className="relative">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
                 <input
                   value={clipSearch}
                   onChange={(e) => setClipSearch(e.target.value)}
                   placeholder="快速搜一下要复制的内容..."
-                  className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#162031] border border-[#2b3c59] text-xs outline-none focus:border-emerald-400"
+                  className="input-field min-w-0 rounded-lg text-sm w-full pl-8 pr-3 py-1.5"
                 />
               </div>
 
               {filteredSnippets.length === 0 ? (
-                <div className="h-36 flex flex-col items-center justify-center text-slate-400 gap-1">
-                  <Clipboard className="w-5 h-5 opacity-45" />
+                <div className="h-36 flex flex-col items-center justify-center text-[var(--text-secondary)] gap-1">
+                  <Clipboard className="w-5 h-5" />
                   <span>没有找到匹配的片段</span>
                 </div>
               ) : (
@@ -463,26 +467,20 @@ export const EdgeHud: React.FC = () => {
                   <button
                     key={s.id}
                     onClick={() => void handleQuickCopy(s)}
-                    className={`w-full text-left rounded-xl border p-2.5 transition-all cursor-pointer flex items-center justify-between gap-2 ${
-                      copiedId === s.id
-                        ? 'bg-emerald-500/20 border-emerald-400'
-                        : 'bg-[#162031] border-[#2a3b58] hover:border-emerald-400/60 hover:bg-[#1c283d]'
+                    className={`w-full text-left rounded-lg p-2.5 cursor-pointer flex items-center justify-between gap-2 ${
+                      copiedId === s.id ? 'pill-emerald' : 'surface-card'
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="font-semibold text-slate-100 truncate">{s.title}</div>
-                      <div className="font-mono-num text-[10px] text-slate-400 truncate mt-0.5">
+                      <div title={s.title} className="text-base font-bold text-[var(--text-primary)] truncate">{s.title}</div>
+                      <div className="font-mono-num text-[var(--text-secondary)] truncate mt-0.5">
                         {s.content}
                       </div>
                     </div>
                     <span
-                      className={`px-2 py-1 rounded-lg text-[11px] font-bold shrink-0 flex items-center gap-1 ${
-                        copiedId === s.id
-                          ? 'bg-emerald-400 text-slate-950'
-                          : 'bg-emerald-500/18 text-emerald-200'
-                      }`}
+                      className="px-2 py-1 rounded-lg font-semibold shrink-0 flex items-center gap-1"
                     >
-                      {copiedId === s.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      {copiedId === s.id ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                       {copiedId === s.id ? '已复制' : '复制'}
                     </span>
                   </button>
@@ -493,13 +491,12 @@ export const EdgeHud: React.FC = () => {
         </div>
 
         {/* Footer */}
-        <div className="no-drag px-2.5 py-2 border-t border-[#232f45] bg-[#111826] flex items-center justify-between gap-2">
+        <div className="no-drag px-2.5 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
           <button
             onClick={toggleAllDone}
-            className={`flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-semibold border flex items-center justify-center gap-1 cursor-pointer ${
-              radar.focus.notifyWhenAllDone
-                ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
-                : 'bg-[#1a2335] border-[#2d3e5c] text-slate-300 hover:bg-[#222f46]'
+            aria-pressed={radar.focus.notifyWhenAllDone}
+            className={`flex-1 py-1.5 px-1 rounded-lg font-semibold flex items-center justify-center gap-1 cursor-pointer ${
+              radar.focus.notifyWhenAllDone ? 'pill-amber' : 'btn-secondary'
             }`}
           >
             <Bell className="w-3.5 h-3.5" />
@@ -507,7 +504,7 @@ export const EdgeHud: React.FC = () => {
           </button>
           <button
             onClick={() => void window.workbench.windowControl('show-main')}
-            className="py-1.5 px-3 rounded-xl text-[11px] bg-amber-500 text-slate-950 font-bold hover:bg-amber-400 cursor-pointer"
+            className="py-1.5 px-2 shrink-0 rounded-lg btn-primary [--accent:var(--accent-hover)] enabled:hover:brightness-95 cursor-pointer"
           >
             打开主面板
           </button>
