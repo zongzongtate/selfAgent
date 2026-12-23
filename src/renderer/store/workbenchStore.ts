@@ -1,0 +1,404 @@
+import { create } from 'zustand';
+import { redactSecrets } from '../../shared/templates';
+import type {
+  AgyContextAttachment,
+  AgyStreamEvent,
+  ClipboardSnippet,
+  FocusModeState,
+  GridLayoutItem,
+  HookStatusReport,
+  LoadedDiyWidget,
+  ProcessInfo,
+  ProjectSnapshot,
+  RadarSnapshot,
+  SshHostProfile,
+  TaskItem,
+  ThemeTokens,
+  WorkbenchBootstrapData,
+  WorkbenchSettings,
+} from '../../shared/types';
+
+type BusHandler = (payload?: unknown) => void;
+type ActionHandler = (payload?: unknown) => void | Promise<void>;
+
+// Lightweight in-memory Event Bus + Action Registry for decoupled DIY module workflows
+class WorkbenchBus {
+  private listeners = new Map<string, Set<BusHandler>>();
+  private actions = new Map<string, ActionHandler>();
+
+  on(event: string, fn: BusHandler): () => void {
+    const set = this.listeners.get(event) ?? new Set<BusHandler>();
+    set.add(fn);
+    this.listeners.set(event, set);
+    return () => set.delete(fn);
+  }
+
+  emit(event: string, payload?: unknown): void {
+    const set = this.listeners.get(event);
+    if (!set) return;
+    for (const fn of set) {
+      try {
+        fn(payload);
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  }
+
+  registerAction(id: string, fn: ActionHandler): void {
+    this.actions.set(id, fn);
+  }
+
+  async runAction(id: string, payload?: unknown): Promise<void> {
+    const fn = this.actions.get(id);
+    if (fn) await fn(payload);
+  }
+
+  listActions(): string[] {
+    return Array.from(this.actions.keys());
+  }
+}
+
+export const workbenchBus = new WorkbenchBus();
+
+interface AgySessionState {
+  sessionKey: string;
+  conversationId?: string;
+  running: boolean;
+  events: AgyStreamEvent[];
+  lastPrompt: string;
+}
+
+interface WorkbenchStoreState {
+  ready: boolean;
+  userdataDir: string;
+  settings: WorkbenchSettings | null;
+  themes: ThemeTokens[];
+  layouts: Record<string, GridLayoutItem[]>;
+  activeLayoutName: string;
+  tasks: TaskItem[];
+  processes: ProcessInfo[];
+  processesLoading: boolean;
+  sshHosts: SshHostProfile[];
+  snippets: ClipboardSnippet[];
+  snapshots: ProjectSnapshot[];
+  diyWidgets: LoadedDiyWidget[];
+  radar: RadarSnapshot;
+  cliStatus: WorkbenchBootstrapData['cliStatus'];
+  hookStatus: HookStatusReport | null;
+
+  // Context Registry: selected items ready to send to AGY CLI
+  agyAttachments: AgyContextAttachment[];
+  agyPromptDraft: string;
+  agySessions: Record<string, AgySessionState>;
+  settingsModalOpen: boolean;
+  toastMessage: string | null;
+
+  // Actions
+  bootstrap: () => Promise<void>;
+  applyTheme: (themeId: string) => void;
+  setSettingsModalOpen: (open: boolean) => void;
+  showToast: (msg: string) => void;
+
+  updateSettings: (patch: Partial<WorkbenchSettings>) => Promise<void>;
+  saveThemes: (themes: ThemeTokens[]) => Promise<void>;
+  saveLayout: (name: string, items: GridLayoutItem[]) => Promise<void>;
+  setActiveLayoutName: (name: string) => void;
+
+  saveTasks: (tasks: TaskItem[]) => Promise<void>;
+  refreshProcesses: () => Promise<void>;
+  saveSshHosts: (hosts: SshHostProfile[]) => Promise<void>;
+  importSshConfig: () => Promise<void>;
+  saveSnippets: (snippets: ClipboardSnippet[]) => Promise<void>;
+  saveSnapshots: (snapshots: ProjectSnapshot[]) => Promise<void>;
+
+  setRadar: (snap: RadarSnapshot) => void;
+  dismissRadarRun: (runId: string) => Promise<void>;
+  dismissCompletedRuns: () => Promise<void>;
+  updateFocusMode: (patch: Partial<FocusModeState>) => Promise<void>;
+
+  refreshHookStatus: () => Promise<void>;
+  installHooks: (target: 'codex' | 'agy' | 'both') => Promise<void>;
+  uninstallHooks: (target: 'codex' | 'agy' | 'both') => Promise<void>;
+  refreshCliStatus: () => Promise<void>;
+
+  setDiyWidgets: (widgets: LoadedDiyWidget[]) => void;
+
+  // Context Registry + AGY Streaming
+  addAgyAttachment: (item: Omit<AgyContextAttachment, 'id' | 'redactedCount'>) => void;
+  removeAgyAttachment: (id: string) => void;
+  clearAgyAttachments: () => void;
+  setAgyPromptDraft: (draft: string) => void;
+  sendContextToAgy: (
+    attachment: Omit<AgyContextAttachment, 'id' | 'redactedCount'>,
+    suggestedPrompt: string
+  ) => void;
+  pushAgyStreamEvent: (ev: AgyStreamEvent) => void;
+  startAgySession: (sessionKey: string, prompt: string, opts?: { mode?: WorkbenchSettings['agyDefaultMode']; conversationId?: string; title?: string }) => Promise<void>;
+  clearAgySession: (sessionKey: string) => void;
+}
+
+const EMPTY_RADAR: RadarSnapshot = {
+  runs: [],
+  conflicts: [],
+  focus: {
+    enabled: false,
+    notifyWhenAllDone: false,
+    completedTtlMs: 300_000,
+    soundEnabled: true,
+    suppressedCount: 0,
+  },
+  counts: { running: 0, needsAttention: 0, completedUnseen: 0, total: 0 },
+};
+
+export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
+  ready: false,
+  userdataDir: '',
+  settings: null,
+  themes: [],
+  layouts: {},
+  activeLayoutName: 'default',
+  tasks: [],
+  processes: [],
+  processesLoading: false,
+  sshHosts: [],
+  snippets: [],
+  snapshots: [],
+  diyWidgets: [],
+  radar: EMPTY_RADAR,
+  cliStatus: { installed: false, codexInstalled: false },
+  hookStatus: null,
+
+  agyAttachments: [],
+  agyPromptDraft: '',
+  agySessions: {},
+  settingsModalOpen: false,
+  toastMessage: null,
+
+  applyTheme: (themeId) => {
+    const theme = get().themes.find((t) => t.id === themeId) || get().themes[0];
+    if (!theme) return;
+    const root = document.documentElement;
+    for (const [k, v] of Object.entries(theme.vars)) {
+      root.style.setProperty(k, v);
+    }
+  },
+
+  setSettingsModalOpen: (open) => set({ settingsModalOpen: open }),
+
+  showToast: (msg) => {
+    set({ toastMessage: msg });
+    setTimeout(() => {
+      if (get().toastMessage === msg) {
+        set({ toastMessage: null });
+      }
+    }, 2600);
+  },
+
+  bootstrap: async () => {
+    const data = await window.workbench.bootstrap();
+    set({
+      ready: true,
+      userdataDir: data.userdataDir,
+      settings: data.settings,
+      themes: data.themes,
+      layouts: data.layouts,
+      activeLayoutName: data.activeLayoutName,
+      tasks: data.tasks,
+      sshHosts: data.sshHosts,
+      snippets: data.snippets,
+      snapshots: data.snapshots,
+      diyWidgets: data.diyWidgets,
+      radar: data.radar,
+      cliStatus: data.cliStatus,
+      hookStatus: data.hookStatus,
+    });
+    get().applyTheme(data.settings.themeId);
+    void get().refreshProcesses();
+  },
+
+  updateSettings: async (patch) => {
+    const updated = await window.workbench.saveSettings(patch);
+    set({ settings: updated });
+    if (patch.themeId) get().applyTheme(patch.themeId);
+  },
+
+  saveThemes: async (themes) => {
+    const saved = await window.workbench.saveThemes(themes);
+    set({ themes: saved });
+    const curTheme = get().settings?.themeId;
+    if (curTheme) get().applyTheme(curTheme);
+  },
+
+  saveLayout: async (name, items) => {
+    const layouts = await window.workbench.saveLayout(name, items);
+    set({ layouts, activeLayoutName: name });
+  },
+
+  setActiveLayoutName: (name) => set({ activeLayoutName: name }),
+
+  saveTasks: async (tasks) => {
+    set({ tasks });
+    await window.workbench.saveTasks(tasks);
+  },
+
+  refreshProcesses: async () => {
+    if (get().processesLoading) return;
+    set({ processesLoading: true });
+    try {
+      const processes = await window.workbench.listProcesses();
+      set({ processes, processesLoading: false });
+    } catch {
+      set({ processesLoading: false });
+    }
+  },
+
+  saveSshHosts: async (hosts) => {
+    set({ sshHosts: hosts });
+    await window.workbench.saveSshHosts(hosts);
+  },
+
+  importSshConfig: async () => {
+    const hosts = await window.workbench.importSshConfig();
+    set({ sshHosts: hosts });
+    get().showToast(`已同步 ~/.ssh/config（共 ${hosts.length} 台主机）`);
+  },
+
+  saveSnippets: async (snippets) => {
+    set({ snippets });
+    await window.workbench.saveSnippets(snippets);
+  },
+
+  saveSnapshots: async (snapshots) => {
+    set({ snapshots });
+    await window.workbench.saveSnapshots(snapshots);
+  },
+
+  setRadar: (snap) => set({ radar: snap }),
+
+  dismissRadarRun: async (runId) => {
+    const snap = await window.workbench.dismissRadarRun(runId);
+    set({ radar: snap });
+  },
+
+  dismissCompletedRuns: async () => {
+    const snap = await window.workbench.dismissCompletedRuns();
+    set({ radar: snap });
+  },
+
+  updateFocusMode: async (patch) => {
+    const snap = await window.workbench.setFocusMode(patch);
+    set({ radar: snap });
+  },
+
+  refreshHookStatus: async () => {
+    const hookStatus = await window.workbench.getHookStatus();
+    set({ hookStatus });
+  },
+
+  installHooks: async (target) => {
+    const hookStatus = await window.workbench.installHooks(target);
+    set({ hookStatus });
+    get().showToast(`已写入 ${target.toUpperCase()} 官方 Hooks 配置`);
+  },
+
+  uninstallHooks: async (target) => {
+    const hookStatus = await window.workbench.uninstallHooks(target);
+    set({ hookStatus });
+    get().showToast(`已移除 ${target.toUpperCase()} 的 SelfTool Hook`);
+  },
+
+  refreshCliStatus: async () => {
+    const cliStatus = await window.workbench.getCliStatus();
+    set({ cliStatus });
+  },
+
+  setDiyWidgets: (widgets) => set({ diyWidgets: widgets }),
+
+  addAgyAttachment: (item) => {
+    const cleaned = redactSecrets(item.content);
+    const att: AgyContextAttachment = {
+      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      kind: item.kind,
+      label: item.label,
+      content: cleaned.redacted,
+      redactedCount: cleaned.count,
+    };
+    set((s) => ({ agyAttachments: [...s.agyAttachments.slice(-5), att] }));
+  },
+
+  removeAgyAttachment: (id) =>
+    set((s) => ({ agyAttachments: s.agyAttachments.filter((a) => a.id !== id) })),
+
+  clearAgyAttachments: () => set({ agyAttachments: [] }),
+
+  setAgyPromptDraft: (draft) => set({ agyPromptDraft: draft }),
+
+  sendContextToAgy: (attachment, suggestedPrompt) => {
+    get().addAgyAttachment(attachment);
+    set({ agyPromptDraft: suggestedPrompt });
+    workbenchBus.emit('agy:focus-mini');
+    get().showToast(`已载入上下文「${attachment.label}」到 AGY 助手`);
+  },
+
+  pushAgyStreamEvent: (ev) => {
+    set((s) => {
+      const existing: AgySessionState = s.agySessions[ev.sessionKey] || {
+        sessionKey: ev.sessionKey,
+        running: true,
+        events: [],
+        lastPrompt: '',
+      };
+      const done = ev.type === 'result' || ev.type === 'error';
+      const updated: AgySessionState = {
+        ...existing,
+        conversationId: ev.conversationId || existing.conversationId,
+        running: done ? false : true,
+        events: [...existing.events.slice(-120), ev],
+      };
+      return {
+        agySessions: {
+          ...s.agySessions,
+          [ev.sessionKey]: updated,
+        },
+      };
+    });
+  },
+
+  startAgySession: async (sessionKey, prompt, opts) => {
+    const settings = get().settings;
+    const prev = get().agySessions[sessionKey];
+    set((s) => ({
+      agySessions: {
+        ...s.agySessions,
+        [sessionKey]: {
+          sessionKey,
+          conversationId: opts?.conversationId || prev?.conversationId,
+          running: true,
+          events: [],
+          lastPrompt: prompt,
+        },
+      },
+    }));
+
+    const res = await window.workbench.startAgyRun({
+      sessionKey,
+      prompt,
+      cwd: settings?.activeProjectDir || '.',
+      mode: opts?.mode || settings?.agyDefaultMode || 'default',
+      conversationId: opts?.conversationId || prev?.conversationId,
+      title: opts?.title,
+    });
+
+    if (!res.ok) {
+      get().showToast(res.error || 'AGY CLI 启动失败');
+    }
+  },
+
+  clearAgySession: (sessionKey) =>
+    set((s) => {
+      const next = { ...s.agySessions };
+      delete next[sessionKey];
+      return { agySessions: next };
+    }),
+}));

@@ -1,0 +1,194 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AgyMode,
+  AgyStreamEvent,
+  ClipboardSnippet,
+  FocusModeState,
+  GridLayoutItem,
+  HookStatusReport,
+  IncomingRadarEvent,
+  LoadedDiyWidget,
+  ProcessInfo,
+  ProjectSnapshot,
+  RadarSnapshot,
+  SshExecResult,
+  SshHostProfile,
+  TaskItem,
+  TemplateContextVars,
+  ThemeTokens,
+  WorkbenchBootstrapData,
+  WorkbenchSettings,
+} from '../shared/types';
+
+export interface WorkbenchApi {
+  bootstrap: () => Promise<WorkbenchBootstrapData>;
+  windowControl: (
+    action:
+      | 'minimize'
+      | 'maximize'
+      | 'close'
+      | 'hide'
+      | 'show-main'
+      | 'toggle-command'
+      | 'toggle-hud'
+      | 'hud-expand'
+      | 'hud-collapse'
+  ) => Promise<void>;
+  openPathInExplorer: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
+
+  saveSettings: (patch: Partial<WorkbenchSettings>) => Promise<WorkbenchSettings>;
+  saveThemes: (themes: ThemeTokens[]) => Promise<ThemeTokens[]>;
+  saveLayout: (name: string, items: GridLayoutItem[]) => Promise<Record<string, GridLayoutItem[]>>;
+
+  saveTasks: (tasks: TaskItem[]) => Promise<TaskItem[]>;
+
+  listProcesses: () => Promise<ProcessInfo[]>;
+  terminateProcess: (
+    pid: number,
+    expectedCreateTime?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+
+  saveSshHosts: (hosts: SshHostProfile[]) => Promise<SshHostProfile[]>;
+  importSshConfig: () => Promise<SshHostProfile[]>;
+  sshOpenTerminal: (
+    hostId: string,
+    initialCommand?: string
+  ) => Promise<{ ok: boolean; blocked?: boolean; reasons?: string[]; error?: string }>;
+  sshRunCommand: (hostId: string, command: string) => Promise<SshExecResult>;
+
+  saveSnippets: (snippets: ClipboardSnippet[]) => Promise<ClipboardSnippet[]>;
+  clipboardRead: () => Promise<string>;
+  clipboardWrite: (text: string) => Promise<void>;
+  resolveTemplate: (
+    template: string,
+    overrides: Partial<TemplateContextVars>
+  ) => Promise<{ rendered: string; vars: TemplateContextVars }>;
+
+  saveSnapshots: (snapshots: ProjectSnapshot[]) => Promise<ProjectSnapshot[]>;
+  runSnapshotCommand: (
+    snapshotId: string,
+    commandIndex: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+
+  getRadarSnapshot: () => Promise<RadarSnapshot>;
+  dismissRadarRun: (runId: string) => Promise<RadarSnapshot>;
+  dismissCompletedRuns: () => Promise<RadarSnapshot>;
+  setFocusMode: (patch: Partial<FocusModeState>) => Promise<RadarSnapshot>;
+  injectTestRadarEvent: (event: IncomingRadarEvent) => Promise<RadarSnapshot>;
+
+  getGitDiffSummary: (cwd: string) => Promise<string>;
+  createGitWorktree: (
+    cwd: string,
+    branchName: string
+  ) => Promise<{ ok: boolean; path?: string; error?: string }>;
+
+  getHookStatus: () => Promise<HookStatusReport>;
+  installHooks: (target: 'codex' | 'agy' | 'both') => Promise<HookStatusReport>;
+  uninstallHooks: (target: 'codex' | 'agy' | 'both') => Promise<HookStatusReport>;
+  runHookSmokeTest: (
+    agent: 'codex' | 'agy',
+    eventName: string
+  ) => Promise<{ exitCode: number | null; stdout: string; durationMs: number }>;
+
+  getCliStatus: () => Promise<WorkbenchBootstrapData['cliStatus']>;
+  startAgyRun: (opts: {
+    sessionKey: string;
+    prompt: string;
+    cwd: string;
+    mode?: AgyMode;
+    conversationId?: string;
+    title?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  startCodexRun: (opts: {
+    sessionKey: string;
+    prompt: string;
+    cwd: string;
+    title?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  cancelAgentRun: (sessionKey: string) => Promise<boolean>;
+
+  listDiyWidgets: () => Promise<LoadedDiyWidget[]>;
+  installDiyWidget: (
+    manifest: unknown,
+    htmlContent: string
+  ) => Promise<{ ok: boolean; widget?: LoadedDiyWidget; errors?: string[] }>;
+  removeDiyWidget: (widgetId: string) => Promise<{ ok: boolean }>;
+  buildAgyWidgetGenPrompt: (requirement: string) => Promise<string>;
+  notifySimple: (title: string, body: string) => Promise<void>;
+
+  onRadarUpdated: (cb: (snapshot: RadarSnapshot) => void) => () => void;
+  onAgyStream: (cb: (event: AgyStreamEvent) => void) => () => void;
+  onDiyWidgetsReloaded: (cb: (widgets: LoadedDiyWidget[]) => void) => () => void;
+}
+
+function subscribe<T>(channel: string, cb: (data: T) => void): () => void {
+  const listener = (_ev: Electron.IpcRendererEvent, data: T) => cb(data);
+  ipcRenderer.on(channel, listener);
+  return () => {
+    ipcRenderer.removeListener(channel, listener);
+  };
+}
+
+const api: WorkbenchApi = {
+  bootstrap: () => ipcRenderer.invoke('workbench:bootstrap'),
+  windowControl: (action) => ipcRenderer.invoke('workbench:window-control', action),
+  openPathInExplorer: (targetPath) => ipcRenderer.invoke('workbench:open-path', targetPath),
+
+  saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
+  saveThemes: (themes) => ipcRenderer.invoke('themes:save', themes),
+  saveLayout: (name, items) => ipcRenderer.invoke('layout:save', name, items),
+
+  saveTasks: (tasks) => ipcRenderer.invoke('tasks:save', tasks),
+
+  listProcesses: () => ipcRenderer.invoke('processes:list'),
+  terminateProcess: (pid, expectedCreateTime) =>
+    ipcRenderer.invoke('processes:terminate', pid, expectedCreateTime),
+
+  saveSshHosts: (hosts) => ipcRenderer.invoke('ssh:save-hosts', hosts),
+  importSshConfig: () => ipcRenderer.invoke('ssh:import-config'),
+  sshOpenTerminal: (hostId, initialCommand) =>
+    ipcRenderer.invoke('ssh:open-terminal', hostId, initialCommand),
+  sshRunCommand: (hostId, command) => ipcRenderer.invoke('ssh:run-command', hostId, command),
+
+  saveSnippets: (snippets) => ipcRenderer.invoke('snippets:save', snippets),
+  clipboardRead: () => ipcRenderer.invoke('clipboard:read'),
+  clipboardWrite: (text) => ipcRenderer.invoke('clipboard:write', text),
+  resolveTemplate: (template, overrides) =>
+    ipcRenderer.invoke('clipboard:resolve-template', template, overrides),
+
+  saveSnapshots: (snapshots) => ipcRenderer.invoke('snapshots:save', snapshots),
+  runSnapshotCommand: (snapshotId, commandIndex) =>
+    ipcRenderer.invoke('snapshots:run-cmd', snapshotId, commandIndex),
+
+  getRadarSnapshot: () => ipcRenderer.invoke('radar:get'),
+  dismissRadarRun: (runId) => ipcRenderer.invoke('radar:dismiss', runId),
+  dismissCompletedRuns: () => ipcRenderer.invoke('radar:dismiss-completed'),
+  setFocusMode: (patch) => ipcRenderer.invoke('radar:set-focus', patch),
+  injectTestRadarEvent: (event) => ipcRenderer.invoke('radar:inject-test', event),
+
+  getGitDiffSummary: (cwd) => ipcRenderer.invoke('git:diff-summary', cwd),
+  createGitWorktree: (cwd, branchName) => ipcRenderer.invoke('git:create-worktree', cwd, branchName),
+
+  getHookStatus: () => ipcRenderer.invoke('hooks:status'),
+  installHooks: (target) => ipcRenderer.invoke('hooks:install', target),
+  uninstallHooks: (target) => ipcRenderer.invoke('hooks:uninstall', target),
+  runHookSmokeTest: (agent, eventName) => ipcRenderer.invoke('hooks:smoke-test', agent, eventName),
+
+  getCliStatus: () => ipcRenderer.invoke('cli:status'),
+  startAgyRun: (opts) => ipcRenderer.invoke('cli:start-agy', opts),
+  startCodexRun: (opts) => ipcRenderer.invoke('cli:start-codex', opts),
+  cancelAgentRun: (sessionKey) => ipcRenderer.invoke('cli:cancel', sessionKey),
+
+  listDiyWidgets: () => ipcRenderer.invoke('widgets:list'),
+  installDiyWidget: (manifest, htmlContent) =>
+    ipcRenderer.invoke('widgets:install', manifest, htmlContent),
+  removeDiyWidget: (widgetId) => ipcRenderer.invoke('widgets:remove', widgetId),
+  buildAgyWidgetGenPrompt: (req) => ipcRenderer.invoke('widgets:build-gen-prompt', req),
+  notifySimple: (title, body) => ipcRenderer.invoke('notify:simple', title, body),
+
+  onRadarUpdated: (cb) => subscribe('push:radar-updated', cb),
+  onAgyStream: (cb) => subscribe('push:agy-stream', cb),
+  onDiyWidgetsReloaded: (cb) => subscribe('push:diy-widgets-reloaded', cb),
+};
+
+contextBridge.exposeInMainWorld('workbench', api);

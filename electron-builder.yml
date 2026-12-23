@@ -1,0 +1,14 @@
+appId: com.personal.selftool.workbench
+productName: SelfTool Workbench
+directories:
+  output: release
+files:
+  - dist-electron/**/*
+  - dist-renderer/**/*
+  - scripts/**/*
+  - package.json
+win:
+  target:
+    - portable
+portable:
+  artifactName: SelfTool-Workbench-${version}-portable.exe
